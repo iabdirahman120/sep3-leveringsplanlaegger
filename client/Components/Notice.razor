@@ -1,0 +1,20 @@
+@if (Message is not null)
+{
+    <div class="notice @(Message.IsError ? "notice-error" : "notice-ok")" role="status">
+        <span class="notice-icon" aria-hidden="true">@(Message.IsError ? "!" : "✓")</span>
+        <div class="notice-content">
+            <div class="notice-title">@Message.Title</div>
+            <div class="notice-body">@Message.Body</div>
+            @if (Message.Detail is not null)
+            {
+                <code class="notice-detail">@Message.Detail</code>
+            }
+        </div>
+        <button class="notice-close" @onclick="OnClose" aria-label="Luk besked">×</button>
+    </div>
+}
+
+@code {
+    [Parameter] public NoticeMessage? Message { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+}

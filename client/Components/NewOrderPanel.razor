@@ -1,0 +1,121 @@
+@inject Api Api
+@* F2 og F3: ny ordre. Lagertallet her er kun en hjælp. Det rigtige tjek sker i Java, når der gemmes. *@
+
+<div class="backdrop" @onclick="OnClose"></div>
+<aside class="drawer" aria-label="Ny ordre">
+    <div class="drawer-head">
+        <div>
+            <span class="kicker">Disponent</span>
+            <h2>Ny ordre</h2>
+        </div>
+        <button class="icon-btn" @onclick="OnClose" aria-label="Luk">
+            <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
+        </button>
+    </div>
+
+    <Notice Message="message" OnClose="() => message = null" />
+
+    @if (stock is null)
+    {
+        <div class="skeleton"></div>
+    }
+    else
+    {
+        <div class="form">
+            <label>Lager
+                <select @bind="warehouse" @bind:after="WarehouseChanged">
+                    @foreach (var w in stock.Select(s => s.WarehouseId).Distinct())
+                    {
+                        <option value="@w">@Format.Warehouse(w)</option>
+                    }
+                </select>
+            </label>
+            <label>Kunde <input @bind="customer" placeholder="Kunde 1234" /></label>
+            <label>Adresse <input @bind="address" placeholder="Vej 1, 8000 Aarhus C" /></label>
+
+            <fieldset>
+                <legend>Varer</legend>
+                @foreach (var line in lines)
+                {
+                    <div class="line-row">
+                        <select @bind="line.ProductId" aria-label="Vare">
+                            @foreach (var s in stock.Where(s => s.WarehouseId == warehouse))
+                            {
+                                <option value="@s.ProductId">@s.ProductName (@s.Quantity på lager)</option>
+                            }
+                        </select>
+                        <input type="number" min="1" @bind="line.Quantity" aria-label="Antal" />
+                        @if (lines.Count > 1)
+                        {
+                            <button class="icon-btn" @onclick="() => lines.Remove(line)" aria-label="Fjern linje">×</button>
+                        }
+                    </div>
+                }
+                <button class="link-btn" @onclick="AddLine">+ Tilføj vare</button>
+            </fieldset>
+
+            <div class="two">
+                <label>Fra <input type="datetime-local" @bind="windowStart" @bind:format="yyyy-MM-ddTHH:mm" /></label>
+                <label>Til <input type="datetime-local" @bind="windowEnd" @bind:format="yyyy-MM-ddTHH:mm" /></label>
+            </div>
+
+            <button class="primary" disabled="@saving" @onclick="Save">Opret ordre</button>
+        </div>
+    }
+</aside>
+
+@code {
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback<OrderDto> OnCreated { get; set; }
+
+    private class LineInput
+    {
+        public string ProductId { get; set; } = "";
+        public int Quantity { get; set; } = 1;
+    }
+
+    private List<StockDto>? stock;
+    private string warehouse = "";
+    private string customer = "";
+    private string address = "";
+    private List<LineInput> lines = [];
+    private DateTime windowStart = DateTime.Today.AddDays(1).AddHours(8);
+    private DateTime windowEnd = DateTime.Today.AddDays(1).AddHours(10);
+    private NoticeMessage? message;
+    private bool saving;
+
+    protected override async Task OnInitializedAsync()
+    {
+        stock = await Api.GetStockAsync();
+        warehouse = stock.FirstOrDefault()?.WarehouseId ?? "";
+        WarehouseChanged();
+    }
+
+    private void WarehouseChanged() => lines = [NewLine()];
+
+    private void AddLine() => lines.Add(NewLine());
+
+    private LineInput NewLine() =>
+        new() { ProductId = stock?.FirstOrDefault(s => s.WarehouseId == warehouse)?.ProductId ?? "" };
+
+    private async Task Save()
+    {
+        saving = true;
+        try
+        {
+            var created = await Api.CreateOrderAsync(new CreateOrderDto(
+                warehouse, customer, address,
+                lines.Select(l => new NewOrderLineDto(l.ProductId, l.Quantity)).ToList(),
+                new DateTimeOffset(windowStart, TimeZoneInfo.Local.GetUtcOffset(windowStart)),
+                new DateTimeOffset(windowEnd, TimeZoneInfo.Local.GetUtcOffset(windowEnd))));
+            await OnCreated.InvokeAsync(created);
+        }
+        catch (ApiException e)
+        {
+            message = NoticeMessage.From(e);
+            // Hent lagertallene igen, så formularen viser det, Java så.
+            stock = await Api.GetStockAsync();
+        }
+        saving = false;
+    }
+}
