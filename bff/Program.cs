@@ -27,25 +27,21 @@ if (app.Environment.IsDevelopment())
 {
     app.UseWebAssemblyDebugging();
 }
-app.UseBlazorFrameworkFiles();
-// Browseren skal spørge efter ny index.html og CSS hver gang. Ellers peger en
-// gammel index.html på Blazor-filer, der ikke findes længere efter et nyt build.
-var noCache = new StaticFileOptions
-{
-    OnPrepareResponse = ctx =>
-    {
-        if (ctx.File.Name.EndsWith(".css") || ctx.File.Name == "index.html")
-        {
-            ctx.Context.Response.Headers.CacheControl = "no-cache";
-        }
-    },
-};
-app.UseStaticFiles(noCache);
+// Klientens filer, også Blazor-filerne i _framework, serveres som "static assets":
+// .NET kender hver fil og dens hash fra byggeriet, sætter ETag og cache-headers
+// selv, og finder den rigtige fil, også når navnet på disken har en hash
+// (fx dotnet.rpscn7mdox.js).
+app.MapStaticAssets();
 
 app.MapAuthEndpoints();
 app.MapOrderEndpoints();
 app.MapDriverEndpoints();
 app.MapDashboardEndpoints();
-app.MapFallbackToFile("index.html", noCache);
+// Alle andre adresser (fx /chauffoer) får index.html, så Blazor selv kan vise siden.
+// no-cache: browseren spørger efter ny index.html efter hvert nyt build.
+app.MapFallbackToFile("index.html", new StaticFileOptions
+{
+    OnPrepareResponse = ctx => ctx.Context.Response.Headers.CacheControl = "no-cache",
+});
 
 app.Run();
