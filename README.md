@@ -13,7 +13,7 @@ Tre processer og én database. Alle skrivninger går gennem samme vej.
 
 ```
 Blazor WebAssembly (C#)
-        |  REST + SignalR
+        |  REST (JSON) og SignalR (push til disponenter)
 ASP.NET Core app-server (C#)
         |  gRPC
 Spring Boot domæneserver (Java)
@@ -23,111 +23,135 @@ PostgreSQL
 
 Java ejer databasen inklusive brugere og sessioner, og håndhæver statusmaskine,
 ejerskab og lagerregler i samme transaktion som skrivningen. C# ejer
-session-cookien, rate limit, REST-kontrakten og dashboard-tallene.
+session-cookien, REST-kontrakten, dashboard-tallene og SignalR-hubben.
 
-Begrundelserne står i `docs/projektforslag-vejledere.md` afsnit 5 og 7.
+Begrundelserne står i `docs/projektbeskrivelse.md` afsnit 6.
 
-## Sådan starter du det (proof of concept)
+## Start hele systemet med Docker
 
-Proof of concept er et gående skelet: én tynd funktion, der går gennem alle
-tre processer. Klienten viser leveringerne, henter de tilladte overgange fra
-Java og skifter status på én ordre.
+Kræver kun Docker.
 
-### Forudsætninger
+```bash
+docker compose -f docker/docker-compose.yml up --build
+```
+
+Åbn http://localhost:5049, når loggen fra `domain` skriver
+`gRPC-server lytter på port 9090` (første build tager nogle minutter).
+
+Er port 5432 allerede optaget af en lokal PostgreSQL, så vælg en anden port
+til databasen: `DB_PORT=55432 docker compose -f docker/docker-compose.yml up --build`.
+
+Stop og slet data igen med `docker compose -f docker/docker-compose.yml down -v`.
+
+### Demo-brugere
+
+Alle har adgangskoden `demo123`. Brugerne og data er opdigtede og lægges ind
+af `domain/src/main/java/dk/via/sep3/delivery/seed/DemoDataSeeder.java`,
+første gang domæneserveren starter mod en tom database.
+
+| Brugernavn | Navn | Rolle | Lager |
+|---|---|---|---|
+| `disponent` | Mette Holm | Disponent | alle |
+| `ali` | Ali Hassan | Chauffør | lager-aarhus |
+| `jonas` | Jonas Berg | Chauffør | lager-aarhus |
+| `omar` | Omar Farah | Chauffør | lager-vejle |
+| `sofie` | Sofie Lund | Chauffør | lager-vejle |
+
+## Start uden Docker (udvikling)
 
 | Værktøj | Version |
 |---|---|
 | Java (JDK) | 21 eller nyere |
 | Maven | 3.9 |
 | .NET SDK | 10 |
-| PostgreSQL | 16 eller nyere, via Docker eller lokalt |
+| PostgreSQL | 16 eller nyere |
 
-### 1. Database
+1. Database: `docker compose -f docker/docker-compose.yml up -d db`, eller lokalt:
+   `psql -d postgres -c "CREATE ROLE delivery LOGIN PASSWORD 'delivery'"` og
+   `createdb -O delivery delivery`.
+2. Domæneserver: `cd domain && mvn spring-boot:run`. Tabellerne oprettes af Hibernate.
+3. App-server og klient: `cd bff && dotnet run`. Åbn http://localhost:5049.
 
-Med Docker:
-
-```bash
-docker compose -f docker/docker-compose.yml up -d
-```
-
-Uden Docker, mod en lokal PostgreSQL på port 5432:
-
-```bash
-psql -d postgres -c "CREATE ROLE delivery LOGIN PASSWORD 'delivery'"
-createdb -O delivery delivery
-```
-
-Tabellerne oprettes af Hibernate, første gang domæneserveren starter.
-Demodata er opdigtede og lægges ind, hvis tabellen er tom.
-
-### 2. Domæneserver (Java, gRPC på port 9090)
-
-```bash
-cd domain
-mvn spring-boot:run
-```
-
-Klar når loggen skriver `gRPC-server lytter på port 9090`.
-
-### 3. App-server og klient (C#, http://localhost:5049)
-
-```bash
-cd bff
-dotnet run
-```
-
-App-serveren hoster Blazor-klienten. Åbn http://localhost:5049 i browseren.
+Har du en database fra proof of concept, så slet tabellerne først. Skemaet er ændret.
 
 ### Porte
 
 | Proces | Port | Protokol |
 |---|---|---|
-| Blazor-klient og app-server | 5049 | HTTP, REST |
-| Domæneserver | 9090 | gRPC |
+| Blazor-klient og app-server | 5049 | HTTP: REST og SignalR |
+| Domæneserver | 9090 | gRPC, kun internt i Docker |
 | PostgreSQL | 5432 | |
 
-### REST-kontrakt
+## REST-kontrakt
 
-| Metode | Sti | Svar |
+Alle kald undtagen login kræver session-cookien `sid`, som app-serveren sætter
+ved login. Cookien er `HttpOnly` og `SameSite=Strict`.
+
+| Metode | Sti | Hvem | Hvad |
+|---|---|---|---|
+| POST | `/api/auth/login` | alle | `{ "username", "password" }`, sætter cookien |
+| POST | `/api/auth/logout` | alle | sletter sessionen |
+| GET | `/api/auth/me` | alle | den indloggede bruger |
+| GET | `/api/orders?status=PENDING&warehouse=lager-aarhus` | begge | ordrelisten, filtre er valgfrie. En chauffør får kun egne |
+| POST | `/api/orders` | disponent | ny ordre med varelinjer, lageret tjekkes |
+| GET | `/api/orders/{id}` | begge | ordren og tidslinjen |
+| GET | `/api/orders/{id}/transitions` | begge | tilladte overgange for din rolle |
+| POST | `/api/orders/{id}/transition` | begge | `{ "toStatus", "expectedVersion", "receivedBy" }` |
+| POST | `/api/orders/{id}/assign` | disponent | `{ "driverId", "expectedVersion" }` |
+| GET | `/api/stock` | disponent | lagerbeholdning pr. lager |
+| GET | `/api/drivers` | disponent | alle chauffører |
+| POST | `/api/drivers/{id}/deactivate` | disponent | deaktivér, log ud og frigiv ordrer |
+| GET | `/api/dashboard` | disponent | utildelte, forsinkede og belastning pr. chauffør |
+
+Fejl fra Java oversættes til HTTP:
+
+| Java (gRPC) | HTTP | Eksempel |
 |---|---|---|
-| GET | `/api/orders` | Alle ordrer med status og version |
-| GET | `/api/orders/{id}/transitions` | Tilladte overgange, spurgt hos Java |
-| POST | `/api/orders/{id}/transition` | Body `{ "toStatus": "ASSIGNED", "expectedVersion": 0 }` |
+| UNAUTHENTICATED | 401 | ingen session, udløbet eller deaktiveret |
+| PERMISSION_DENIED | 403 | chauffør på en andens ordre, forkert rolle |
+| INVALID_ARGUMENT | 400 | levering uden modtagerens navn |
+| NOT_FOUND | 404 | ukendt ordre |
+| FAILED_PRECONDITION | 422 | ulovlig overgang, for lidt på lager, chauffør fra forkert lager |
+| ABORTED | 409 | forældet version, nogen ændrede ordren imens |
 
-Fejl fra Java oversættes til HTTP: ulovlig overgang giver 422, forældet
-version giver 409, ukendt ordre giver 404.
+### Live-opdatering
 
-### Test
+Disponentens browser forbinder til SignalR-hubben `/hubs/orders`. Kun
+disponenter kommer ind. Efter hver lykkedes skrivning (statusskift, tildeling,
+ny ordre, deaktivering) sender app-serveren beskeden `OrderChanged` med ordren,
+og tavlen og dashboardet henter sig selv igen.
+
+## Test
 
 ```bash
 cd domain
 mvn test
 ```
 
-Enhedstesten gennemgår hele overgangstabellen uden database.
+46 JUnit-test mod en H2-database i hukommelsen, ingen PostgreSQL nødvendig:
+statusmaskinen og rollerne, login og udløb af sessioner, deaktivering,
+ejerskab (også over gRPC), lagertjek, tildelingsreglen, filtre og samtidige
+skrivninger (præcis én lykkes, præcis én hændelse).
 
-### Det mangler efter proof of concept
+## Bevidst afgrænset
 
-Login og sessioner, roller (disponent og chauffør), opret ordre, tildel
-chauffør, leveringsbevis, dashboard og docker-compose for alle tre processer.
+- F15, offline-tilstand for chauffører, er "får ikke" i kravene.
+- Sessions-id'et i cookien signeres ikke med HMAC. Det er 256 tilfældige bit,
+  og Java slår det op på hvert kald, så en signatur tilføjer ikke sikkerhed.
+- Rate limit på login er ikke bygget.
+- En annulleret ordre lægger ikke varerne tilbage på lageret.
+- Hibernate opretter tabellerne. Migreringer med Flyway er ikke brugt.
 
 ## Mapper
 
 | Mappe | Sprog | Indhold |
 |---|---|---|
-| `client/` | C# | Blazor WebAssembly, admin-shell og driver-shell |
-| `bff/` | C# | ASP.NET Core app-server, REST og SignalR |
-| `domain/` | Java | Spring Boot domæneserver, gRPC og JPA |
-| `proto/` | | Delte gRPC-kontrakter. Skrives før implementering |
-| `docker/` | | docker-compose med PostgreSQL |
-| `docs/` | | Krav, projektbeskrivelse og projektforslag |
-
-
-## Kom i gang
-
-```
-docker compose -f docker/docker-compose.yml up -d
-```
+| `client/` | C# | Blazor WebAssembly: login, disponentens tavle og chaufførens visning |
+| `bff/` | C# | ASP.NET Core app-server: REST, session-cookie, dashboard og SignalR |
+| `domain/` | Java | Spring Boot domæneserver: gRPC, JPA, regler og test |
+| `proto/` | | Den delte gRPC-kontrakt |
+| `docker/` | | docker-compose for hele systemet |
+| `docs/` | | Krav, projektbeskrivelse, arkitektur og skærmbilleder |
 
 ## Regler i projektet
 
@@ -136,8 +160,7 @@ docker compose -f docker/docker-compose.yml up -d
 - Ingen kode genbruges fra `reference/`. Kun idé, datamodel og forretningsregler.
 - Kontrakt først: `.proto` og REST-kontrakten skrives før implementering.
 - Fravalgt og genoptages ikke: RabbitMQ, GraphQL, .NET MAUI, SMS og e-mail,
-  ruteoptimering, ERP-integration. Begrundelser i
-  `docs/second-opinion-architecture.md` afsnit 3, 4 og 8.
+  ruteoptimering, ERP-integration.
 
 ## Proces
 
