@@ -1,4 +1,5 @@
 using Delivery.Bff.Auth;
+using Delivery.Bff.Live;
 using Delivery.Contracts;
 using Delivery.V1;
 
@@ -12,10 +13,22 @@ public static class OrderEndpoints
     {
         var orders = app.MapGroup("/api/orders");
 
-        // En chauffør får kun sine egne. Det filtrerer Java, ikke C#.
-        orders.MapGet("/", async (HttpContext http, OrderService.OrderServiceClient grpc) =>
+        // F13: GET /api/orders?status=PENDING&status=FAILED&warehouse=lager-aarhus
+        // Filtrene sendes videre til Java, som laver dem om til en JPA-forespørgsel.
+        // En chauffør får kun sine egne, også med filtre. Det afgør Java, ikke C#.
+        orders.MapGet("/", async (string[]? status, string? warehouse, HttpContext http,
+            OrderService.OrderServiceClient grpc) =>
         {
-            var response = await grpc.ListOrdersAsync(new ListOrdersRequest(), http.ToGrpcHeaders());
+            var request = new ListOrdersRequest { WarehouseId = warehouse ?? "" };
+            foreach (var text in status ?? [])
+            {
+                if (!OrderMapping.TryParse(text, out var parsed))
+                {
+                    return Results.Problem($"Ukendt status '{text}'", statusCode: StatusCodes.Status400BadRequest);
+                }
+                request.Statuses.Add(parsed);
+            }
+            var response = await grpc.ListOrdersAsync(request, http.ToGrpcHeaders());
             return Results.Ok(response.Orders.Select(OrderMapping.ToDto));
         });
 
@@ -37,7 +50,7 @@ public static class OrderEndpoints
         });
 
         orders.MapPost("/{id}/transition", async (string id, TransitionRequestDto body, HttpContext http,
-            OrderService.OrderServiceClient grpc) =>
+            OrderService.OrderServiceClient grpc, OrderNotifier live) =>
         {
             if (!OrderMapping.TryParse(body.ToStatus, out var toStatus))
             {
@@ -50,11 +63,14 @@ public static class OrderEndpoints
                 ExpectedVersion = body.ExpectedVersion,
                 ReceivedBy = body.ReceivedBy ?? ""
             }, http.ToGrpcHeaders());
-            return Results.Ok(OrderMapping.ToDto(updated));
+            var dto = OrderMapping.ToDto(updated);
+            await live.OrderChanged(dto);
+            return Results.Ok(dto);
         });
 
         // F2 og F3. Lagertjekket sker i Java, i samme transaktion som oprettelsen.
-        orders.MapPost("/", async (CreateOrderDto body, HttpContext http, OrderService.OrderServiceClient grpc) =>
+        orders.MapPost("/", async (CreateOrderDto body, HttpContext http, OrderService.OrderServiceClient grpc,
+            OrderNotifier live) =>
         {
             var request = new CreateOrderRequest
             {
@@ -65,13 +81,14 @@ public static class OrderEndpoints
                 DeliveryWindowEnd = body.WindowEnd.ToString("o"),
             };
             request.Items.AddRange(body.Lines.Select(l => new OrderItem { ProductId = l.ProductId, Quantity = l.Quantity }));
-            var created = await grpc.CreateOrderAsync(request, http.ToGrpcHeaders());
-            return Results.Created($"/api/orders/{created.Id}", OrderMapping.ToDto(created));
+            var created = OrderMapping.ToDto(await grpc.CreateOrderAsync(request, http.ToGrpcHeaders()));
+            await live.OrderChanged(created);
+            return Results.Created($"/api/orders/{created.Id}", created);
         });
 
         // F4. Lagerreglen tjekkes i Java.
         orders.MapPost("/{id}/assign", async (string id, AssignDriverDto body, HttpContext http,
-            OrderService.OrderServiceClient grpc) =>
+            OrderService.OrderServiceClient grpc, OrderNotifier live) =>
         {
             var updated = await grpc.AssignDriverAsync(new AssignDriverRequest
             {
@@ -79,7 +96,9 @@ public static class OrderEndpoints
                 DriverId = body.DriverId,
                 ExpectedVersion = body.ExpectedVersion
             }, http.ToGrpcHeaders());
-            return Results.Ok(OrderMapping.ToDto(updated));
+            var dto = OrderMapping.ToDto(updated);
+            await live.OrderChanged(dto);
+            return Results.Ok(dto);
         });
 
         app.MapGet("/api/stock", async (HttpContext http, OrderService.OrderServiceClient grpc) =>

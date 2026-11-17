@@ -2,6 +2,7 @@ using Delivery.Bff;
 using Delivery.Bff.Auth;
 using Delivery.Bff.Dashboard;
 using Delivery.Bff.Drivers;
+using Delivery.Bff.Live;
 using Delivery.Bff.Orders;
 using Delivery.V1;
 
@@ -13,6 +14,10 @@ var domainServer = new Uri(builder.Configuration["DomainServer:Address"]!);
 builder.Services.AddGrpcClient<AuthService.AuthServiceClient>(options => options.Address = domainServer);
 builder.Services.AddGrpcClient<OrderService.OrderServiceClient>(options => options.Address = domainServer);
 builder.Services.AddGrpcClient<UserService.UserServiceClient>(options => options.Address = domainServer);
+
+// F12: SignalR til live-opdatering af disponentens tavle.
+builder.Services.AddSignalR();
+builder.Services.AddSingleton<OrderNotifier>();
 
 builder.Services.AddExceptionHandler<GrpcErrorHandler>();
 builder.Services.AddProblemDetails();
@@ -37,6 +42,7 @@ app.MapAuthEndpoints();
 app.MapOrderEndpoints();
 app.MapDriverEndpoints();
 app.MapDashboardEndpoints();
+app.MapHub<OrderHub>("/hubs/orders");
 // Alle andre adresser (fx /chauffoer) får index.html, så Blazor selv kan vise siden.
 // no-cache: browseren spørger efter ny index.html efter hvert nyt build.
 app.MapFallbackToFile("index.html", new StaticFileOptions

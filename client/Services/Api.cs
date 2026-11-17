@@ -26,8 +26,17 @@ public class Api(HttpClient http, NavigationManager nav)
 
     // ---- ordrer
 
-    public async Task<List<OrderDto>> GetOrdersAsync() =>
-        await Read<List<OrderDto>>(await http.GetAsync("api/orders"));
+    // F13: filtrene bliver til query-parametre, fx ?status=PENDING&warehouse=lager-aarhus
+    public async Task<List<OrderDto>> GetOrdersAsync(IEnumerable<string>? statuses = null, string? warehouse = null)
+    {
+        var query = (statuses ?? []).Select(s => $"status={Uri.EscapeDataString(s)}").ToList();
+        if (!string.IsNullOrEmpty(warehouse))
+        {
+            query.Add($"warehouse={Uri.EscapeDataString(warehouse)}");
+        }
+        var url = query.Count == 0 ? "api/orders" : "api/orders?" + string.Join("&", query);
+        return await Read<List<OrderDto>>(await http.GetAsync(url));
+    }
 
     public async Task<OrderDetailDto> GetOrderAsync(string id) =>
         await Read<OrderDetailDto>(await http.GetAsync($"api/orders/{id}"));

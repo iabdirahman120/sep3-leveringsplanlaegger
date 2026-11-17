@@ -2,10 +2,13 @@
 @inject Api Api
 @inject UserSession Session
 @inject NavigationManager Nav
+@using Microsoft.AspNetCore.SignalR.Client
+@implements IAsyncDisposable
 
 <PageTitle>Leveringsplanlægger</PageTitle>
 
-@* Disponentens visning: dashboard, tavle, ny ordre, tildeling, tidslinje og deaktivering. *@
+@* Disponentens visning: dashboard, filtre, tavle, ny ordre, tildeling, tidslinje og deaktivering.
+   Tavlen opdaterer sig selv over SignalR, når nogen ændrer en ordre (F12). *@
 
 <header class="page-head">
     <div>
@@ -13,7 +16,10 @@
         <h1>Leveringer</h1>
         @if (orders is not null)
         {
-            <p class="sub">@orders.Count ordrer fordelt på @orders.Select(o => o.WarehouseId).Distinct().Count() lagre</p>
+            <p class="sub">
+                @orders.Count ordrer
+                <span class="live live-@LiveState.ToLowerInvariant()" title="Forbindelse til live-opdatering">@LiveText</span>
+            </p>
         }
     </div>
     <div class="head-actions">
@@ -34,6 +40,28 @@
     <Notice Message="message" OnClose="() => message = null" />
 }
 
+@* F13: filtrene sendes som query-parametre til app-serveren og videre til Java. *@
+<div class="filters" role="group" aria-label="Filtre">
+    <div class="segmented" role="group" aria-label="Lager">
+        <button class="@(warehouseFilter is null ? "on" : "")" @onclick="() => SetWarehouse(null)">Alle lagre</button>
+        @foreach (var w in Warehouses)
+        {
+            <button class="@(warehouseFilter == w ? "on" : "")" @onclick="() => SetWarehouse(w)">@Format.Warehouse(w)</button>
+        }
+    </div>
+    <div class="chips" role="group" aria-label="Status">
+        @foreach (var status in AllStatuses)
+        {
+            <button class="chip-toggle @(statusFilter.Contains(status) ? "on" : "")" aria-pressed="@statusFilter.Contains(status)"
+                    @onclick="() => ToggleStatus(status)">@Format.Status(status)</button>
+        }
+        @if (statusFilter.Count > 0)
+        {
+            <button class="link-btn" @onclick="ClearStatus">Ryd</button>
+        }
+    </div>
+</div>
+
 @if (orders is null)
 {
     <div class="board">
@@ -46,7 +74,7 @@
 else
 {
     <div class="board">
-        @foreach (var column in Columns)
+        @foreach (var column in VisibleColumns)
         {
             var items = orders.Where(o => column.Statuses.Contains(o.Status)).ToList();
             <section class="column col-@column.Key">
@@ -206,6 +234,9 @@ else
     ];
 
     private List<OrderDto>? orders;
+    private string? warehouseFilter;
+    private readonly HashSet<string> statusFilter = [];
+    private HubConnection? hub;
     private DashboardDto? dashboard;
     private List<UserDto> drivers = [];
     private OrderDto? selected;
@@ -226,11 +257,93 @@ else
         drivers = await Api.GetDriversAsync();
         manualDriver = drivers.FirstOrDefault()?.Id ?? "";
         await Reload();
+        await ConnectLive();
+    }
+
+    // ---- F12: live-opdatering over SignalR
+
+    private async Task ConnectLive()
+    {
+        hub = new HubConnectionBuilder()
+            .WithUrl(Nav.ToAbsoluteUri("hubs/orders"))
+            // Mister forbindelsen (fx app-serveren genstarter), prøver klienten selv igen.
+            .WithAutomaticReconnect([TimeSpan.Zero, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30)])
+            .Build();
+
+        // App-serveren skubber den ændrede ordre. Listen hentes igen med de
+        // aktuelle filtre, så tavle og dashboard-tal altid kommer fra serveren.
+        hub.On<OrderDto>("OrderChanged", order => InvokeAsync(async () =>
+        {
+            lastPush = $"{order.Customer}: {Format.Status(order.Status)}";
+            await Reload();
+            StateHasChanged();
+        }));
+        hub.Reconnecting += _ => InvokeAsync(StateHasChanged);
+        // Imens forbindelsen var væk, kan vi have misset ændringer. Hent alt igen.
+        hub.Reconnected += _ => InvokeAsync(async () => { await Reload(); StateHasChanged(); });
+        hub.Closed += _ => InvokeAsync(StateHasChanged);
+
+        try
+        {
+            await hub.StartAsync();
+        }
+        catch (Exception)
+        {
+            // Tavlen virker stadig uden live-opdatering. Indikatoren viser "Offline".
+        }
+    }
+
+    private string? lastPush;
+
+    private string LiveState => hub?.State switch
+    {
+        HubConnectionState.Connected => "Live",
+        HubConnectionState.Reconnecting or HubConnectionState.Connecting => "Genforbinder",
+        _ => "Offline",
+    };
+
+    private string LiveText => LiveState == "Live" && lastPush is not null ? $"Live · senest {lastPush}" : LiveState;
+
+    public async ValueTask DisposeAsync()
+    {
+        if (hub is not null)
+        {
+            await hub.DisposeAsync();
+        }
+    }
+
+    // ---- F13: filtre
+
+    private IEnumerable<string> Warehouses => drivers.Select(d => d.WarehouseId).Distinct().Order();
+
+    private IEnumerable<Column> VisibleColumns =>
+        statusFilter.Count == 0 ? Columns : Columns.Where(c => c.Statuses.Any(statusFilter.Contains));
+
+    private async Task SetWarehouse(string? warehouse)
+    {
+        warehouseFilter = warehouse;
+        await Reload();
+    }
+
+    private async Task ToggleStatus(string status)
+    {
+        if (!statusFilter.Remove(status))
+        {
+            statusFilter.Add(status);
+        }
+        await Reload();
+    }
+
+    private async Task ClearStatus()
+    {
+        statusFilter.Clear();
+        await Reload();
     }
 
     private async Task Reload()
     {
-        orders = await Api.GetOrdersAsync();
+        orders = await Api.GetOrdersAsync(statusFilter, warehouseFilter);
         dashboard = await Api.GetDashboardAsync();
         if (selected is not null)
         {

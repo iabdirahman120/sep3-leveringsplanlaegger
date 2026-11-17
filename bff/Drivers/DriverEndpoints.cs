@@ -1,4 +1,5 @@
 using Delivery.Bff.Auth;
+using Delivery.Bff.Live;
 using Delivery.Bff.Orders;
 using Delivery.Contracts;
 using Delivery.V1;
@@ -18,10 +19,17 @@ public static class DriverEndpoints
         });
 
         // F10. Java deaktiverer, sletter sessioner og frigiver ordrer i én transaktion.
-        drivers.MapPost("/{id}/deactivate", async (string id, HttpContext http, UserService.UserServiceClient grpc) =>
+        drivers.MapPost("/{id}/deactivate", async (string id, HttpContext http, UserService.UserServiceClient grpc,
+            OrderService.OrderServiceClient orders, OrderNotifier live) =>
         {
-            var response = await grpc.DeactivateDriverAsync(
-                new DeactivateDriverRequest { DriverId = id }, http.ToGrpcHeaders());
+            var headers = http.ToGrpcHeaders();
+            var response = await grpc.DeactivateDriverAsync(new DeactivateDriverRequest { DriverId = id }, headers);
+            // De frigivne ordrer er ændret (tilbage til Afventer). Hent dem og skub dem ud.
+            foreach (var orderId in response.ReleasedOrderIds)
+            {
+                var released = await orders.GetOrderAsync(new GetOrderRequest { OrderId = orderId }, headers);
+                await live.OrderChanged(OrderMapping.ToDto(released.Order));
+            }
             return Results.Ok(new DeactivationDto(response.SessionsDeleted, response.ReleasedOrderIds.ToList()));
         });
     }
