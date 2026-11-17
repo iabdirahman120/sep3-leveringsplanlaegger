@@ -1,0 +1,10 @@
+# Byggeoutput fra værtsmaskinen må ikke komme med ind i Docker. obj/ indeholder
+# stier fra Mac'en, som får dotnet restore til at fejle i containeren.
+**/bin
+**/obj
+domain/target
+.git
+docs
+tools
+*.md
+**/appsettings.Development.json
