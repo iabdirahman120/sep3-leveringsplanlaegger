@@ -149,7 +149,7 @@ else
             @foreach (var status in allowed.Where(s => s != "ASSIGNED"))
             {
                 <button class="move move-@status.ToLowerInvariant()" @onclick="() => Move(status)">
-                    <span class="dot"></span>@(status == "PENDING" ? "Fjern chauffør" : Format.Status(status))
+                    <span class="dot"></span>@(status switch { "PENDING" => "Fjern chauffør", "CANCELLED" => "Annuller ordren", _ => Format.Status(status) })
                 </button>
             }
         </div>
