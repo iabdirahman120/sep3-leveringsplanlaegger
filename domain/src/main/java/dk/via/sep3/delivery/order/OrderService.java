@@ -16,6 +16,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -40,13 +41,20 @@ public class OrderService {
         this.users = users;
     }
 
-    /** En chauffør får kun sine egne ordrer, uanset hvad C# beder om. */
-    @Transactional(readOnly = true)
     public List<DeliveryOrder> listOrders(Actor actor) {
-        if (actor.isDisponent()) {
-            return orders.findAllByOrderByDeliveryWindowStartAsc();
-        }
-        return orders.findAllByAssignedDriverIdOrderByDeliveryWindowStartAsc(actor.userId());
+        return listOrders(actor, Set.of(), null);
+    }
+
+    /**
+     * F13: filtrér på status og lager. Tomme filtre betyder alle.
+     * En chauffør får kun sine egne ordrer, uanset hvad C# beder om (I4).
+     */
+    @Transactional(readOnly = true)
+    public List<DeliveryOrder> listOrders(Actor actor, Set<Status> statuses, String warehouseId) {
+        Set<Status> wanted = statuses.isEmpty() ? EnumSet.allOf(Status.class) : statuses;
+        String warehouse = warehouseId == null || warehouseId.isBlank() ? null : warehouseId;
+        UUID onlyDriver = actor.isDisponent() ? null : actor.userId();
+        return orders.search(wanted, warehouse, onlyDriver);
     }
 
     /** Ejerskabstjekket (krav I4). Alle læsninger og skrivninger går herigennem. */

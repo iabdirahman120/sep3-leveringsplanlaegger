@@ -180,7 +180,12 @@ message GetOrderResponse {
   repeated OrderEvent timeline = 2;
 }
 
-message ListOrdersRequest {}
+message ListOrdersRequest {
+  // F13. Tomme felter betyder ingen filtrering. Adgangskontrol sker uanset:
+  // en chauffoer faar kun egne ordrer, ogsaa med filtre.
+  repeated OrderStatus statuses = 1;
+  string warehouse_id = 2;
+}
 
 message ListOrdersResponse {
   repeated Order orders = 1;

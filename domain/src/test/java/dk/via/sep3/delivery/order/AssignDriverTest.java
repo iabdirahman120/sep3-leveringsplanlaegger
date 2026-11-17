@@ -62,8 +62,11 @@ class AssignDriverTest {
         DeliveryOrder again = orders.assignDriver(data.actor(data.disponent), order.getId(), data.jonas.getId(), order.getVersion());
 
         assertEquals(Status.ASSIGNED, again.getStatus());
-        // oprettet, tildelt, afhentet, mislykket, tildelt igen
-        assertEquals(5, events.countByOrderId(order.getId()));
+        assertEquals(data.jonas.getId(), again.getAssignedDriver().getId());
+        // F11: det mislykkede forsøg står stadig i tidslinjen, så det kan tælles bagefter.
+        List<Status> steps = events.findAllByOrderIdOrderByOccurredAtAsc(order.getId()).stream()
+                .map(OrderEventEntity::getToStatus).toList();
+        assertEquals(List.of(Status.PENDING, Status.ASSIGNED, Status.PICKED_UP, Status.FAILED, Status.ASSIGNED), steps);
     }
 
     @Test

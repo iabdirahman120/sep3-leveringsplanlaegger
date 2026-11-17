@@ -11,6 +11,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static dk.via.sep3.delivery.grpc.GrpcCalls.parseId;
 import static dk.via.sep3.delivery.grpc.GrpcCalls.parseTime;
@@ -36,7 +37,11 @@ public class OrderGrpcService extends OrderServiceGrpc.OrderServiceImplBase {
     public void listOrders(ListOrdersRequest request, StreamObserver<ListOrdersResponse> observer) {
         respond(observer, () -> {
             ListOrdersResponse.Builder response = ListOrdersResponse.newBuilder();
-            orders.listOrders(actor()).forEach(o -> response.addOrders(ProtoMapper.toProto(o)));
+            Set<Status> statuses = request.getStatusesList().stream()
+                    .map(ProtoMapper::fromProto)
+                    .collect(Collectors.toSet());
+            orders.listOrders(actor(), statuses, request.getWarehouseId())
+                    .forEach(o -> response.addOrders(ProtoMapper.toProto(o)));
             return response.build();
         });
     }
