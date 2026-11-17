@@ -1,138 +1,106 @@
 package dk.via.sep3.delivery.grpc;
 
+import dk.via.sep3.delivery.auth.Actor;
 import dk.via.sep3.delivery.order.DeliveryOrder;
-import dk.via.sep3.delivery.order.InvalidTransitionException;
-import dk.via.sep3.delivery.order.OrderEventEntity;
-import dk.via.sep3.delivery.order.OrderNotFoundException;
+import dk.via.sep3.delivery.order.NewOrder;
 import dk.via.sep3.delivery.order.OrderService;
-import dk.via.sep3.delivery.order.StaleVersionException;
 import dk.via.sep3.delivery.order.Status;
-import io.grpc.Status.Code;
+import dk.via.sep3.delivery.stock.StockService;
 import io.grpc.stub.StreamObserver;
-import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Component;
 
+import java.util.Set;
 import java.util.UUID;
-import java.util.function.Supplier;
+
+import static dk.via.sep3.delivery.grpc.GrpcCalls.parseId;
+import static dk.via.sep3.delivery.grpc.GrpcCalls.parseTime;
+import static dk.via.sep3.delivery.grpc.GrpcCalls.respond;
 
 /**
  * Oversætter mellem gRPC-beskederne fra proto/delivery.proto og domænet.
- * Ingen forretningsregler her, kun mapning og fejlkoder.
+ * Ingen forretningsregler her, kun mapning. Hvem der kalder, kommer fra
+ * AuthInterceptor, aldrig fra beskeden.
  */
 @Component
 public class OrderGrpcService extends OrderServiceGrpc.OrderServiceImplBase {
 
     private final OrderService orders;
+    private final StockService stock;
 
-    public OrderGrpcService(OrderService orders) {
+    public OrderGrpcService(OrderService orders, StockService stock) {
         this.orders = orders;
+        this.stock = stock;
     }
 
     @Override
-    public void listOrders(ListOrdersRequest request, StreamObserver<ListOrdersResponse> responseObserver) {
-        respond(responseObserver, () -> {
+    public void listOrders(ListOrdersRequest request, StreamObserver<ListOrdersResponse> observer) {
+        respond(observer, () -> {
             ListOrdersResponse.Builder response = ListOrdersResponse.newBuilder();
-            orders.listOrders().forEach(o -> response.addOrders(toProto(o)));
+            orders.listOrders(actor()).forEach(o -> response.addOrders(ProtoMapper.toProto(o)));
             return response.build();
         });
     }
 
     @Override
-    public void getOrder(GetOrderRequest request, StreamObserver<GetOrderResponse> responseObserver) {
-        respond(responseObserver, () -> {
+    public void getOrder(GetOrderRequest request, StreamObserver<GetOrderResponse> observer) {
+        respond(observer, () -> {
             UUID id = parseId(request.getOrderId());
-            GetOrderResponse.Builder response = GetOrderResponse.newBuilder().setOrder(toProto(orders.getOrder(id)));
-            orders.timeline(id).forEach(e -> response.addTimeline(toProto(e)));
+            GetOrderResponse.Builder response = GetOrderResponse.newBuilder()
+                    .setOrder(ProtoMapper.toProto(orders.getOrder(actor(), id)));
+            orders.timeline(actor(), id).forEach(e -> response.addTimeline(ProtoMapper.toProto(e)));
             return response.build();
         });
     }
 
     @Override
     public void getAllowedTransitions(GetAllowedTransitionsRequest request,
-                                      StreamObserver<GetAllowedTransitionsResponse> responseObserver) {
-        respond(responseObserver, () -> {
-            GetAllowedTransitionsResponse.Builder response = GetAllowedTransitionsResponse.newBuilder();
-            orders.allowedTransitions(parseId(request.getOrderId()))
-                    .forEach(s -> response.addAllowed(toProto(s)));
+                                      StreamObserver<GetAllowedTransitionsResponse> observer) {
+        respond(observer, () -> {
+            Set<Status> allowed = orders.allowedTransitions(actor(), parseId(request.getOrderId()));
+            GetAllowedTransitionsResponse.Builder response = GetAllowedTransitionsResponse.newBuilder()
+                    .setRequiresDeliveryProof(allowed.contains(Status.DELIVERED));
+            allowed.forEach(s -> response.addAllowed(ProtoMapper.toProto(s)));
             return response.build();
         });
     }
 
     @Override
-    public void transitionOrder(TransitionOrderRequest request, StreamObserver<Order> responseObserver) {
-        respond(responseObserver, () -> {
-            if (request.getToStatus() == OrderStatus.ORDER_STATUS_UNSPECIFIED
-                    || request.getToStatus() == OrderStatus.UNRECOGNIZED) {
-                throw io.grpc.Status.INVALID_ARGUMENT.withDescription("to_status mangler").asRuntimeException();
-            }
-            DeliveryOrder updated = orders.transition(parseId(request.getOrderId()),
-                    fromProto(request.getToStatus()), request.getExpectedVersion(), request.getNote());
-            return toProto(updated);
+    public void transitionOrder(TransitionOrderRequest request, StreamObserver<Order> observer) {
+        respond(observer, () -> {
+            DeliveryOrder updated = orders.transition(actor(), parseId(request.getOrderId()),
+                    ProtoMapper.fromProto(request.getToStatus()), request.getExpectedVersion(), request.getReceivedBy());
+            return ProtoMapper.toProto(updated);
         });
     }
 
-    // Domænefejl bliver til gRPC-statuskoder, som C# oversætter videre til HTTP.
-    private static <T> void respond(StreamObserver<T> observer, Supplier<T> call) {
-        try {
-            observer.onNext(call.get());
-            observer.onCompleted();
-        } catch (OrderNotFoundException e) {
-            observer.onError(error(Code.NOT_FOUND, e.getMessage()));
-        } catch (InvalidTransitionException e) {
-            observer.onError(error(Code.FAILED_PRECONDITION, e.getMessage()));
-        } catch (StaleVersionException e) {
-            observer.onError(error(Code.ABORTED, e.getMessage()));
-        } catch (ObjectOptimisticLockingFailureException e) {
-            observer.onError(error(Code.ABORTED, "Ordren blev ændret samtidig af en anden. Genindlæs"));
-        } catch (io.grpc.StatusRuntimeException e) {
-            observer.onError(e);
-        } catch (RuntimeException e) {
-            observer.onError(error(Code.INTERNAL, "Uventet fejl i domæneserveren"));
-        }
+    @Override
+    public void createOrder(CreateOrderRequest request, StreamObserver<Order> observer) {
+        respond(observer, () -> {
+            NewOrder input = new NewOrder(request.getWarehouseId(), request.getCustomerName(), request.getAddress(),
+                    request.getItemsList().stream()
+                            .map(i -> new NewOrder.Line(i.getProductId(), i.getQuantity()))
+                            .toList(),
+                    parseTime(request.getDeliveryWindowStart()), parseTime(request.getDeliveryWindowEnd()));
+            return ProtoMapper.toProto(orders.createOrder(actor(), input));
+        });
     }
 
-    private static io.grpc.StatusRuntimeException error(Code code, String message) {
-        return io.grpc.Status.fromCode(code).withDescription(message).asRuntimeException();
+    @Override
+    public void assignDriver(AssignDriverRequest request, StreamObserver<Order> observer) {
+        respond(observer, () -> ProtoMapper.toProto(orders.assignDriver(actor(),
+                parseId(request.getOrderId()), parseId(request.getDriverId()), request.getExpectedVersion())));
     }
 
-    private static UUID parseId(String id) {
-        try {
-            return UUID.fromString(id);
-        } catch (IllegalArgumentException e) {
-            throw io.grpc.Status.INVALID_ARGUMENT.withDescription("Ugyldigt ordre-id").asRuntimeException();
-        }
+    @Override
+    public void listStock(ListStockRequest request, StreamObserver<ListStockResponse> observer) {
+        respond(observer, () -> {
+            ListStockResponse.Builder response = ListStockResponse.newBuilder();
+            stock.listStock(actor(), request.getWarehouseId()).forEach(s -> response.addLines(ProtoMapper.toProto(s)));
+            return response.build();
+        });
     }
 
-    private static Order toProto(DeliveryOrder o) {
-        return Order.newBuilder()
-                .setId(o.getId().toString())
-                .setStatus(toProto(o.getStatus()))
-                .setWarehouseId(o.getWarehouseId())
-                .setCustomerId(o.getCustomerName())
-                .addItems(OrderItem.newBuilder().setProductName(o.getProductName()).setQuantity(1))
-                .setDeliveryWindowStart(o.getDeliveryWindowStart() == null ? "" : o.getDeliveryWindowStart().toString())
-                .setDeliveryWindowEnd(o.getDeliveryWindowEnd() == null ? "" : o.getDeliveryWindowEnd().toString())
-                .setCreatedAt(o.getCreatedAt().toString())
-                .setVersion(o.getVersion())
-                .build();
-    }
-
-    private static OrderEvent toProto(OrderEventEntity e) {
-        return OrderEvent.newBuilder()
-                .setId(e.getId().toString())
-                .setOrderId(e.getOrderId().toString())
-                .setFromStatus(toProto(e.getFromStatus()))
-                .setToStatus(toProto(e.getToStatus()))
-                .setNote(e.getNote() == null ? "" : e.getNote())
-                .setOccurredAt(e.getOccurredAt().toString())
-                .build();
-    }
-
-    static OrderStatus toProto(Status s) {
-        return OrderStatus.valueOf("ORDER_STATUS_" + s.name());
-    }
-
-    static Status fromProto(OrderStatus s) {
-        return Status.valueOf(s.name().substring("ORDER_STATUS_".length()));
+    private static Actor actor() {
+        return AuthInterceptor.ACTOR.get();
     }
 }

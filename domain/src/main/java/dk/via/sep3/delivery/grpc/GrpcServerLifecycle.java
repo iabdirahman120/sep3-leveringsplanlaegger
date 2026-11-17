@@ -6,6 +6,7 @@ import io.grpc.ServerBuilder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Component;
 
@@ -13,18 +14,25 @@ import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
-/** Starter gRPC-serveren sammen med Spring og stopper den igen ved nedlukning. */
+/**
+ * Starter gRPC-serveren sammen med Spring og stopper den igen ved nedlukning.
+ * Slås fra i testene med grpc.enabled=false, så de ikke optager port 9090.
+ */
 @Component
+@ConditionalOnProperty(name = "grpc.enabled", havingValue = "true", matchIfMissing = true)
 public class GrpcServerLifecycle implements SmartLifecycle {
 
     private static final Logger log = LoggerFactory.getLogger(GrpcServerLifecycle.class);
 
     private final List<BindableService> services;
+    private final AuthInterceptor authInterceptor;
     private final int port;
     private Server server;
 
-    public GrpcServerLifecycle(List<BindableService> services, @Value("${grpc.port:9090}") int port) {
+    public GrpcServerLifecycle(List<BindableService> services, AuthInterceptor authInterceptor,
+                               @Value("${grpc.port:9090}") int port) {
         this.services = services;
+        this.authInterceptor = authInterceptor;
         this.port = port;
     }
 
@@ -32,6 +40,8 @@ public class GrpcServerLifecycle implements SmartLifecycle {
     public void start() {
         ServerBuilder<?> builder = ServerBuilder.forPort(port);
         services.forEach(builder::addService);
+        // Sessionstjekket kører før hvert kald på alle services.
+        builder.intercept(authInterceptor);
         try {
             server = builder.build().start();
         } catch (IOException e) {
