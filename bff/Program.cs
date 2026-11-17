@@ -1,11 +1,18 @@
+using Delivery.Bff;
+using Delivery.Bff.Auth;
+using Delivery.Bff.Dashboard;
+using Delivery.Bff.Drivers;
 using Delivery.Bff.Orders;
 using Delivery.V1;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// gRPC-klient mod Java-domæneserveren. Adressen står i appsettings.json.
-builder.Services.AddGrpcClient<OrderService.OrderServiceClient>(options =>
-    options.Address = new Uri(builder.Configuration["DomainServer:Address"]!));
+// gRPC-klienter mod Java-domæneserveren. Adressen står i appsettings.json
+// og overskrives i docker-compose med DomainServer__Address.
+var domainServer = new Uri(builder.Configuration["DomainServer:Address"]!);
+builder.Services.AddGrpcClient<AuthService.AuthServiceClient>(options => options.Address = domainServer);
+builder.Services.AddGrpcClient<OrderService.OrderServiceClient>(options => options.Address = domainServer);
+builder.Services.AddGrpcClient<UserService.UserServiceClient>(options => options.Address = domainServer);
 
 builder.Services.AddExceptionHandler<GrpcErrorHandler>();
 builder.Services.AddProblemDetails();
@@ -15,6 +22,7 @@ var app = builder.Build();
 app.UseExceptionHandler();
 
 // App-serveren hoster Blazor-klienten, så browseren kun taler med én adresse.
+// Derfor kan session-cookien være SameSite=Strict.
 if (app.Environment.IsDevelopment())
 {
     app.UseWebAssemblyDebugging();
@@ -34,7 +42,10 @@ var noCache = new StaticFileOptions
 };
 app.UseStaticFiles(noCache);
 
+app.MapAuthEndpoints();
 app.MapOrderEndpoints();
+app.MapDriverEndpoints();
+app.MapDashboardEndpoints();
 app.MapFallbackToFile("index.html", noCache);
 
 app.Run();
