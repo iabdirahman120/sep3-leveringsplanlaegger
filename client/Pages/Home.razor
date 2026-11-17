@@ -341,10 +341,22 @@ else
         await Reload();
     }
 
+    // Tæller hvor mange gange vi har hentet. Starter et nyt hent, mens et
+    // gammelt er undervejs (fx et filterklik og et push samtidig), må det
+    // gamle svar ikke overskrive det nye.
+    private int reloads;
+
     private async Task Reload()
     {
-        orders = await Api.GetOrdersAsync(statusFilter, warehouseFilter);
-        dashboard = await Api.GetDashboardAsync();
+        var mine = ++reloads;
+        var list = await Api.GetOrdersAsync(statusFilter, warehouseFilter);
+        var numbers = await Api.GetDashboardAsync();
+        if (mine != reloads)
+        {
+            return;
+        }
+        orders = list;
+        dashboard = numbers;
         if (selected is not null)
         {
             selected = orders.FirstOrDefault(o => o.Id == selected.Id);
