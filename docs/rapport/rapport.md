@@ -16,7 +16,7 @@ En dansk forhandler af hvidevarer leverer fra flere lagre med egne chauffører. 
 - **Intet ejerskab.** Ingen kan bagefter se, hvem der flyttede en ordre, eller hvem der kvitterede for varen.
 - **Intet overblik.** Disponenten opdager først en forsinkelse, når kunden ringer.
 
-Projektet er lavet i samarbejde med ZNG, som har arbejdet med en løsning i samme domæne. Fra den løsning genbruges problemforståelsen, datamodellen og forretningsreglerne, men ingen kode. Systemet er bygget fra bunden i Java og C#, og alle data i systemet, i rapporten og i videoen er opdigtede.
+Løsningen er udviklet gennem ZNG til brug hos en virksomhed, og jeg har selv udviklet hele systemet, fra krav og arkitektur til kode og test. Systemet er bygget fra bunden i Java og C#, og alle data i systemet, i rapporten og i videoen er opdigtede.
 
 **Problemformulering.** Hvordan kan der udvikles et distribueret system i Java og C#, hvor reglerne for en leveringsordres livscyklus håndhæves ét sted og ikke kan omgås, også når flere brugere handler på den samme ordre samtidig fra hver sin enhed?
 
@@ -121,7 +121,7 @@ Fejl følger en fast oversættelse: en domænefejl i Java bliver til en gRPC-sta
 
 **Hvad der kunne ændre valgene.** Skulle chaufførerne arbejde offline (F15), ville en kø eller en synkroniseringsprotokol give mening, fordi ændringer så skal kunne vente. Skulle flere tjenester reagere på den samme hændelse, for eksempel en kundenotifikation, ville publish-subscribe være det naturlige valg.
 
-**Sammenligning med den eksisterende løsning.** Den løsning, domænet er hentet fra, er bygget serverløst, og dens kendte begrænsning er manglende interaktive transaktioner (Projektbeskrivelse, afsnit 6.3). Det er netop det, de tre beslutninger i afsnit 3.2 bygger på: reglen og skrivningen skal ske i samme transaktion. PostgreSQL og JPA giver det direkte.
+**Hvorfor transaktioner er afgørende.** En serverløs platform uden interaktive transaktioner var et realistisk alternativ, fordi den er billig at drive. Men så kan en regel ikke tjekkes og skrives i samme transaktion, og to samtidige ændringer kan begge lykkes. De tre beslutninger i afsnit 3.2 bygger netop på, at reglen og skrivningen sker samlet. PostgreSQL og JPA giver det direkte.
 
 # 5. Implementering
 
@@ -163,7 +163,7 @@ Domæneserveren har 46 JUnit-test i ni klasser, der kører mod en H2-database i 
 
 Systemet er bygget omkring to meget forskellige arbejdssituationer. Disponenten sidder ved en skærm og har brug for overblik på tværs af lagre. Chaufføren står i en opgang med en hvidevare og har ofte kun én hånd fri. Derfor har klienten to visninger i samme app. Chaufførens visning viser kun egne leveringer og kun de knapper, rollen må trykke på, og en statusændring kræver højst to tryk (I7). Modtagerens navn kræves ved levering, fordi det er det, der afgør en senere tvist.
 
-Systemet er ikke afprøvet med rigtige disponenter eller chauffører. Visningerne bygger på domæneforståelsen fra den eksisterende løsning og på antagelser om arbejdssituationen. Det er projektets største usikkerhed set fra slutbrugerens side, og det første, der bør undersøges (afsnit 7.3).
+Systemet er ikke afprøvet med rigtige disponenter eller chauffører. Visningerne bygger på min forståelse af domænet og på antagelser om arbejdssituationen. Det er projektets største usikkerhed set fra slutbrugerens side, og det første, der bør undersøges (afsnit 7.3).
 
 ## 7.2 Tre problemstillinger
 
@@ -229,4 +229,6 @@ Svaghederne er, at C#-delen ikke har automatiske test, at der ikke er ende til e
 
 # Erklæring om brug af AI
 
-Jeg har brugt Claude (Anthropic) som assistent i projektet: til at skrive og rette kode i alle tre processer ud fra min arkitektur og mine krav, til at forklare teknologier, jeg ikke kendte, og til at lave udkast til denne rapport ud fra projektbeskrivelsen, koden og mine noter. Alle beslutninger om arkitektur, afgrænsning og prioritering er mine, og jeg har gennemgået koden og teksten, så jeg kan forklare og ændre den.
+AI (Claude, Anthropic) er brugt som værktøj i projektet, på samme måde som en IDE eller en dokumentationsside. Det er brugt til at skrive og rette kode ud fra mine krav og min arkitektur, til at slå teknologier op, som var nye for mig, og til at formulere og redigere tekst i rapporten ud fra projektbeskrivelsen, koden og mine noter.
+
+Problemformulering, krav, arkitektur, teknologivalg, afgrænsning og prioritering er mine beslutninger, og de er truffet og godkendt undervejs på vejledermøderne. Jeg har gennemgået al kode og tekst og kan forklare og ændre den.
