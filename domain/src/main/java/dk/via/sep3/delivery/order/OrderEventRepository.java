@@ -8,4 +8,6 @@ import java.util.UUID;
 public interface OrderEventRepository extends JpaRepository<OrderEventEntity, UUID> {
 
     List<OrderEventEntity> findAllByOrderIdOrderByOccurredAtAsc(UUID orderId);
+
+    long countByOrderId(UUID orderId);
 }

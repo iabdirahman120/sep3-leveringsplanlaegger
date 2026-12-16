@@ -1,0 +1,34 @@
+@* F9: de tre tal. Regnet ud af app-serveren i /api/dashboard. *@
+<section class="tiles" aria-label="Overblik">
+    <div class="tile">
+        <span class="tile-label">Utildelte</span>
+        <span class="tile-value">@(Data?.Unassigned.ToString() ?? "–")</span>
+        <span class="tile-hint">venter på en chauffør</span>
+    </div>
+    <div class="tile @(Data?.Late > 0 ? "tile-alert" : "")">
+        <span class="tile-label">Forsinkede</span>
+        <span class="tile-value">@(Data?.Late.ToString() ?? "–")</span>
+        <span class="tile-hint">vinduet er passeret, ikke leveret</span>
+    </div>
+    <div class="tile tile-wide">
+        <span class="tile-label">Belastning pr. chauffør</span>
+        @if (Data is not null)
+        {
+            var max = Math.Max(1, Data.LoadPerDriver.Select(d => d.ActiveOrders).DefaultIfEmpty(0).Max());
+            <ul class="load">
+                @foreach (var d in Data.LoadPerDriver.Where(d => d.Active))
+                {
+                    <li>
+                        <span class="load-name">@d.DriverName <small>@Format.Warehouse(d.WarehouseId)</small></span>
+                        <span class="load-bar"><span style="width:@(d.ActiveOrders * 100 / max)%"></span></span>
+                        <span class="load-count">@d.ActiveOrders</span>
+                    </li>
+                }
+            </ul>
+        }
+    </div>
+</section>
+
+@code {
+    [Parameter] public DashboardDto? Data { get; set; }
+}

@@ -1,0 +1,57 @@
+@inject Api Api
+@* F10: deaktivér en chauffør. Java sletter sessionerne og frigiver ordrerne i én transaktion. *@
+
+<section class="panel" aria-label="Chauffører">
+    <header class="panel-head">
+        <h2>Chauffører</h2>
+        <span class="hint">Deaktivering logger chaufføren ud med det samme og sender tildelte ordrer tilbage til Afventer.</span>
+    </header>
+    <ul class="drivers">
+        @foreach (var d in Drivers)
+        {
+            <li class="@(d.Active ? "" : "inactive")">
+                <div>
+                    <strong>@d.DriverName</strong>
+                    <span class="hint">@Format.Warehouse(d.WarehouseId) · @d.ActiveOrders aktive ordrer</span>
+                </div>
+                @if (!d.Active)
+                {
+                    <span class="status status-cancelled">Deaktiveret</span>
+                }
+                else if (confirming == d.DriverId)
+                {
+                    <div class="confirm">
+                        <button class="danger" @onclick="() => Deactivate(d)">Bekræft</button>
+                        <button class="ghost" @onclick="() => confirming = null">Fortryd</button>
+                    </div>
+                }
+                else
+                {
+                    <button class="ghost" @onclick="() => confirming = d.DriverId">Deaktivér</button>
+                }
+            </li>
+        }
+    </ul>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<DriverLoadDto> Drivers { get; set; } = [];
+    [Parameter] public EventCallback<NoticeMessage> OnDone { get; set; }
+
+    private string? confirming;
+
+    private async Task Deactivate(DriverLoadDto driver)
+    {
+        confirming = null;
+        try
+        {
+            var result = await Api.DeactivateAsync(driver.DriverId);
+            await OnDone.InvokeAsync(NoticeMessage.Ok($"{driver.DriverName} er deaktiveret",
+                $"{result.SessionsDeleted} sessioner slettet, {result.ReleasedOrderIds.Count} ordrer sendt tilbage til Afventer."));
+        }
+        catch (ApiException e)
+        {
+            await OnDone.InvokeAsync(NoticeMessage.From(e));
+        }
+    }
+}

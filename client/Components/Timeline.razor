@@ -1,0 +1,20 @@
+@* F8: tidslinjen. Kun visning, der findes ingen knap til at ændre den. *@
+<ol class="timeline">
+    @foreach (var e in Events)
+    {
+        <li>
+            <span class="tl-dot status-@e.ToStatus.ToLowerInvariant()"></span>
+            <div>
+                <div class="tl-head">
+                    <strong>@(e.FromStatus is null ? "Oprettet" : $"{Format.Status(e.FromStatus)} → {Format.Status(e.ToStatus)}")</strong>
+                    <time>@Format.Time(e.OccurredAt)</time>
+                </div>
+                <div class="tl-meta">@e.ActorName@(e.Note is null ? "" : $" · {e.Note}")</div>
+            </div>
+        </li>
+    }
+</ol>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<OrderEventDto> Events { get; set; } = [];
+}

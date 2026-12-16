@@ -1,74 +1,66 @@
 @page "/"
-@using Delivery.Contracts
-@using Delivery.Client.Services
-@inject OrderApi Api
+@inject Api Api
+@inject UserSession Session
+@inject NavigationManager Nav
+@using Microsoft.AspNetCore.SignalR.Client
+@implements IAsyncDisposable
 
 <PageTitle>Leveringsplanlægger</PageTitle>
 
+@* Disponentens visning: dashboard, filtre, tavle, ny ordre, tildeling, tidslinje og deaktivering.
+   Tavlen opdaterer sig selv over SignalR, når nogen ændrer en ordre (F12). *@
+
 <header class="page-head">
     <div>
-        <p class="date">@Today</p>
+        <p class="date">@Format.Today</p>
         <h1>Leveringer</h1>
         @if (orders is not null)
         {
-            <p class="sub">@orders.Count ordrer fordelt på @orders.Select(o => o.WarehouseId).Distinct().Count() lagre</p>
+            <p class="sub">
+                @orders.Count ordrer
+                <span class="live live-@LiveState.ToLowerInvariant()" title="Forbindelse til live-opdatering">@LiveText</span>
+            </p>
         }
     </div>
-    @if (orders is not null && Warehouses.Count > 1)
-    {
-        <div class="segmented" role="group" aria-label="Vælg lager">
-            <button class="@(warehouse is null ? "on" : "")" @onclick="() => warehouse = null">Alle lagre</button>
-            @foreach (var w in Warehouses)
-            {
-                <button class="@(warehouse == w ? "on" : "")" @onclick="() => warehouse = w">@Warehouse(w)</button>
-            }
-        </div>
-    }
+    <div class="head-actions">
+        <button class="ghost" @onclick="() => showDrivers = !showDrivers">Chauffører</button>
+        <button class="primary" @onclick="() => creating = true">Ny ordre</button>
+    </div>
 </header>
 
-<section class="why">
-    <div class="why-intro">
-        <span class="kicker">Hvorfor systemet findes</span>
-        <p>
-            En hvidevareforhandler leverer fra flere lagre med egne chauffører. I dag koordineres det i delte
-            To Do-lister. Her samles ordrerne ét sted, og reglerne for hvem der må flytte en ordre håndhæves på serveren.
-        </p>
-    </div>
-    <div class="why-problems">
-        <div class="problem">
-            <span class="problem-ico" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v4l3 2" /><circle cx="12" cy="12" r="9" /></svg>
-            </span>
-            <div><strong>Ingen historik</strong><span>Et mislykket forsøg forsvinder, når leveringen oprettes igen.</span></div>
-        </div>
-        <div class="problem">
-            <span class="problem-ico" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4" /><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6" /></svg>
-            </span>
-            <div><strong>Intet ejerskab</strong><span>Ingen kan se, hvem der flyttede en ordre og hvornår.</span></div>
-        </div>
-        <div class="problem">
-            <span class="problem-ico" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z" /><circle cx="12" cy="12" r="2.5" /></svg>
-            </span>
-            <div><strong>Intet overblik</strong><span>En forsinkelse opdages først, når kunden ringer.</span></div>
-        </div>
-    </div>
-    <details class="howto">
-        <summary>Hvad proof of concept viser</summary>
-        <ol>
-            <li>Tavlen hentes gennem hele kæden: browser, REST til ASP.NET Core, gRPC til Spring Boot og PostgreSQL.</li>
-            <li>Knapperne viser kun de overgange, Javas statusmaskine tillader fra ordrens nuværende status.</li>
-            <li>Hver ændring sender ordrens version med. Har en anden planlægger ændret ordren imens, afviser serveren skrivningen.</li>
-            <li>En ulovlig overgang afvises af Java, også hvis brugerfladen omgås.</li>
-        </ol>
-    </details>
-</section>
+<DashboardTiles Data="dashboard" />
+
+@if (showDrivers && dashboard is not null)
+{
+    <DriversPanel Drivers="dashboard.LoadPerDriver" OnDone="AfterDeactivation" />
+}
 
 @if (selected is null)
 {
-    @NoticeView
+    <Notice Message="message" OnClose="() => message = null" />
 }
+
+@* F13: filtrene sendes som query-parametre til app-serveren og videre til Java. *@
+<div class="filters" role="group" aria-label="Filtre">
+    <div class="segmented" role="group" aria-label="Lager">
+        <button class="@(warehouseFilter is null ? "on" : "")" @onclick="() => SetWarehouse(null)">Alle lagre</button>
+        @foreach (var w in Warehouses)
+        {
+            <button class="@(warehouseFilter == w ? "on" : "")" @onclick="() => SetWarehouse(w)">@Format.Warehouse(w)</button>
+        }
+    </div>
+    <div class="chips" role="group" aria-label="Status">
+        @foreach (var status in AllStatuses)
+        {
+            <button class="chip-toggle @(statusFilter.Contains(status) ? "on" : "")" aria-pressed="@statusFilter.Contains(status)"
+                    @onclick="() => ToggleStatus(status)">@Format.Status(status)</button>
+        }
+        @if (statusFilter.Count > 0)
+        {
+            <button class="link-btn" @onclick="ClearStatus">Ryd</button>
+        }
+    </div>
+</div>
 
 @if (orders is null)
 {
@@ -79,19 +71,12 @@
         }
     </div>
 }
-else if (orders.Count == 0)
-{
-    <div class="empty">
-        <strong>Ingen leveringer</strong>
-        <span>Der er ingen ordrer i databasen. Start domæneserveren igen for at lægge demodata ind.</span>
-    </div>
-}
 else
 {
     <div class="board">
-        @foreach (var column in Columns)
+        @foreach (var column in VisibleColumns)
         {
-            var items = Visible.Where(o => column.Statuses.Contains(o.Status)).ToList();
+            var items = orders.Where(o => column.Statuses.Contains(o.Status)).ToList();
             <section class="column col-@column.Key">
                 <header class="column-head">
                     <span class="dot"></span>
@@ -106,22 +91,19 @@ else
                                 <span class="customer">@order.Customer</span>
                                 <span class="version" title="Version">v@(order.Version)</span>
                             </div>
-                            <p class="product">@order.Product</p>
+                            <p class="product">@Format.Products(order)</p>
                             <div class="card-meta">
-                                <span class="chip">
-                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10l9-6 9 6v10H3z" /><path d="M9 20v-6h6v6" /></svg>
-                                    @Warehouse(order.WarehouseId)
-                                </span>
-                                <span class="chip">
-                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
-                                    @FormatWindow(order)
-                                </span>
+                                <span class="chip">@Format.Warehouse(order.WarehouseId)</span>
+                                <span class="chip">@Format.Window(order)</span>
+                                @if (order.DriverName is not null)
+                                {
+                                    <span class="chip">@order.DriverName</span>
+                                }
                             </div>
                             @if (column.Statuses.Length > 1)
                             {
-                                <span class="status status-@order.Status.ToLowerInvariant()">@Label(order.Status)</span>
+                                <span class="status status-@order.Status.ToLowerInvariant()">@Format.Status(order.Status)</span>
                             }
-                            <button class="open" @onclick="() => Select(order)" @onclick:stopPropagation>Åbn</button>
                         </li>
                     }
                     @if (items.Count == 0)
@@ -134,97 +116,110 @@ else
     </div>
 }
 
+@if (creating)
+{
+    <NewOrderPanel OnClose="() => creating = false" OnCreated="OrderCreated" />
+}
+
 @if (selected is not null)
 {
     <div class="backdrop" @onclick="Close"></div>
     <aside class="drawer" aria-label="Levering">
         <div class="drawer-head">
             <div>
-                <span class="kicker">@selected.Product</span>
+                <span class="kicker">@Format.Warehouse(selected.WarehouseId)</span>
                 <h2>@selected.Customer</h2>
             </div>
             <button class="icon-btn" @onclick="Close" aria-label="Luk">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
             </button>
         </div>
 
-        @NoticeView
+        <Notice Message="message" OnClose="() => message = null" />
 
         <div class="drawer-status">
-            <span class="status status-lg status-@selected.Status.ToLowerInvariant()">@Label(selected.Status)</span>
+            <span class="status status-lg status-@selected.Status.ToLowerInvariant()">@Format.Status(selected.Status)</span>
             <span class="version">Version @selected.Version</span>
         </div>
 
-        <ol class="steps">
-            @foreach (var step in Flow)
-            {
-                <li class="step @StepClass(step)"><span class="step-dot"></span><span>@Label(step)</span></li>
-            }
-        </ol>
-        @if (selected.Status is "FAILED" or "CANCELLED")
-        {
-            <p class="off-flow">Ordren er @(Label(selected.Status).ToLowerInvariant()) og står uden for den normale rute.</p>
-        }
-
         <dl class="facts">
-            <div><dt>Vare</dt><dd>@selected.Product</dd></div>
-            <div><dt>Lager</dt><dd>@Warehouse(selected.WarehouseId)</dd></div>
-            <div><dt>Vindue</dt><dd>@FormatWindow(selected)</dd></div>
+            <div><dt>Adresse</dt><dd>@selected.Address</dd></div>
+            <div><dt>Varer</dt><dd>@Format.Products(selected)</dd></div>
+            <div><dt>Vindue</dt><dd>@Format.Window(selected)</dd></div>
+            <div><dt>Chauffør</dt><dd>@(selected.DriverName ?? "Ingen")</dd></div>
+            @if (selected.ReceivedBy is not null)
+            {
+                <div><dt>Modtaget af</dt><dd>@selected.ReceivedBy</dd></div>
+            }
         </dl>
 
         <h3>Næste skridt</h3>
-        <p class="hint">Overgangene kommer fra statusmaskinen i Java.</p>
+        <p class="hint">Knapperne kommer fra statusmaskinen i Java og afhænger af din rolle.</p>
         @if (allowed.Count == 0)
         {
-            <p class="hint">Ingen. Ordren er i en sluttilstand.</p>
+            <p class="hint">Intet for en disponent lige nu.</p>
+        }
+        <div class="actions">
+            @if (allowed.Contains("ASSIGNED"))
+            {
+                var candidates = drivers.Where(d => d.Active && d.WarehouseId == selected.WarehouseId).ToList();
+                <div class="assign">
+                    <select @bind="driverId" aria-label="Chauffør">
+                        <option value="">Vælg chauffør fra @Format.Warehouse(selected.WarehouseId)</option>
+                        @foreach (var d in candidates)
+                        {
+                            <option value="@d.Id">@d.DisplayName</option>
+                        }
+                    </select>
+                    <button class="primary" disabled="@(driverId == "")" @onclick="() => Assign(driverId)">Tildel</button>
+                </div>
+            }
+            @foreach (var status in allowed.Where(s => s != "ASSIGNED"))
+            {
+                <button class="move move-@status.ToLowerInvariant()" @onclick="() => Move(status)">
+                    <span class="dot"></span>@(status switch { "PENDING" => "Fjern chauffør", "CANCELLED" => "Annuller ordren", _ => Format.Status(status) })
+                </button>
+            }
+        </div>
+
+        <h3>Tidslinje</h3>
+        @if (timeline is null)
+        {
+            <div class="skeleton"></div>
         }
         else
         {
-            <div class="actions">
-                @foreach (var status in allowed)
-                {
-                    <button class="move move-@status.ToLowerInvariant()" @onclick="() => Move(status)">
-                        <span class="dot"></span>@Label(status)
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
-                    </button>
-                }
-            </div>
+            <Timeline Events="timeline" />
         }
 
-        <div class="bypass">
-            <h3>Test reglerne</h3>
-            <p class="hint">Send en vilkårlig status direkte til serveren, uden om knapperne. Java afviser den, hvis statusmaskinen ikke tillader den.</p>
+        <details class="bypass">
+            <summary>Test reglerne uden om knapperne</summary>
+            <p class="hint">Sender direkte til serveren. Java afviser, hvis statusmaskinen, rollen eller lagerreglen siger nej.</p>
             <div class="bypass-row">
                 <select @bind="manualStatus" aria-label="Status der sendes">
                     @foreach (var status in AllStatuses)
                     {
-                        <option value="@status">@Label(status)</option>
+                        <option value="@status">@Format.Status(status)</option>
                     }
                 </select>
-                <button class="send" @onclick="() => Move(manualStatus)">Send</button>
+                <button class="send" @onclick="() => Move(manualStatus)">Send status</button>
             </div>
-        </div>
+            <div class="bypass-row">
+                <select @bind="manualDriver" aria-label="Vilkårlig chauffør">
+                    @foreach (var d in drivers)
+                    {
+                        <option value="@d.Id">@d.DisplayName (@Format.Warehouse(d.WarehouseId))</option>
+                    }
+                </select>
+                <button class="send" @onclick="() => Assign(manualDriver)">Tildel</button>
+            </div>
+        </details>
     </aside>
 }
 
 @code {
     private static readonly string[] AllStatuses =
         ["PENDING", "ASSIGNED", "PICKED_UP", "IN_TRANSIT", "DELIVERED", "FAILED", "CANCELLED"];
-
-    private static readonly Dictionary<string, string> Labels = new()
-    {
-        ["PENDING"] = "Afventer",
-        ["ASSIGNED"] = "Tildelt",
-        ["PICKED_UP"] = "Afhentet",
-        ["IN_TRANSIT"] = "Undervejs",
-        ["DELIVERED"] = "Leveret",
-        ["FAILED"] = "Mislykket",
-        ["CANCELLED"] = "Annulleret",
-    };
-
-    // Kun til visning af tavlen og tidslinjen. Hvilke skift der er lovlige, afgør Java.
-    private static readonly string[] Flow =
-        ["PENDING", "ASSIGNED", "PICKED_UP", "IN_TRANSIT", "DELIVERED"];
 
     private record Column(string Key, string Title, string[] Statuses);
 
@@ -238,37 +233,156 @@ else
         new("failed", "Afvigelser", ["FAILED", "CANCELLED"]),
     ];
 
-    private static readonly string[] Days = ["Søndag", "Mandag", "Tirsdag", "Onsdag", "Torsdag", "Fredag", "Lørdag"];
-    private static readonly string[] Months =
-        ["januar", "februar", "marts", "april", "maj", "juni", "juli", "august", "september", "oktober", "november", "december"];
-
     private List<OrderDto>? orders;
-    private string? warehouse;
+    private string? warehouseFilter;
+    private readonly HashSet<string> statusFilter = [];
+    private HubConnection? hub;
+    private DashboardDto? dashboard;
+    private List<UserDto> drivers = [];
     private OrderDto? selected;
     private List<string> allowed = [];
+    private IReadOnlyList<OrderEventDto>? timeline;
+    private string driverId = "";
     private string manualStatus = "DELIVERED";
-    private string? messageTitle;
-    private string? message;
-    private string? messageDetail;
-    private bool messageIsError;
+    private string manualDriver = "";
+    private bool creating;
+    private bool showDrivers;
+    private NoticeMessage? message;
 
-    protected override async Task OnInitializedAsync() => await Reload();
+    protected override async Task OnInitializedAsync()
+    {
+        var me = await Session.LoadAsync();
+        if (me is null) { Nav.NavigateTo("login"); return; }
+        if (me.Role == "CHAUFFOER") { Nav.NavigateTo("chauffoer"); return; }
+        drivers = await Api.GetDriversAsync();
+        manualDriver = drivers.FirstOrDefault()?.Id ?? "";
+        await Reload();
+        await ConnectLive();
+    }
+
+    // ---- F12: live-opdatering over SignalR
+
+    private async Task ConnectLive()
+    {
+        hub = new HubConnectionBuilder()
+            .WithUrl(Nav.ToAbsoluteUri("hubs/orders"))
+            // Mister forbindelsen (fx app-serveren genstarter), prøver klienten selv igen.
+            .WithAutomaticReconnect([TimeSpan.Zero, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30)])
+            .Build();
+
+        // App-serveren skubber den ændrede ordre. Listen hentes igen med de
+        // aktuelle filtre, så tavle og dashboard-tal altid kommer fra serveren.
+        hub.On<OrderDto>("OrderChanged", order => InvokeAsync(async () =>
+        {
+            lastPush = $"{order.Customer}: {Format.Status(order.Status)}";
+            await Reload();
+            StateHasChanged();
+        }));
+        hub.Reconnecting += _ => InvokeAsync(StateHasChanged);
+        // Imens forbindelsen var væk, kan vi have misset ændringer. Hent alt igen.
+        hub.Reconnected += _ => InvokeAsync(async () => { await Reload(); StateHasChanged(); });
+        hub.Closed += _ => InvokeAsync(StateHasChanged);
+
+        try
+        {
+            await hub.StartAsync();
+        }
+        catch (Exception)
+        {
+            // Tavlen virker stadig uden live-opdatering. Indikatoren viser "Offline".
+        }
+    }
+
+    private string? lastPush;
+
+    private string LiveState => hub?.State switch
+    {
+        HubConnectionState.Connected => "Live",
+        HubConnectionState.Reconnecting or HubConnectionState.Connecting => "Genforbinder",
+        _ => "Offline",
+    };
+
+    private string LiveText => LiveState == "Live" && lastPush is not null ? $"Live · senest {lastPush}" : LiveState;
+
+    public async ValueTask DisposeAsync()
+    {
+        if (hub is not null)
+        {
+            await hub.DisposeAsync();
+        }
+    }
+
+    // ---- F13: filtre
+
+    private IEnumerable<string> Warehouses => drivers.Select(d => d.WarehouseId).Distinct().Order();
+
+    private IEnumerable<Column> VisibleColumns =>
+        statusFilter.Count == 0 ? Columns : Columns.Where(c => c.Statuses.Any(statusFilter.Contains));
+
+    private async Task SetWarehouse(string? warehouse)
+    {
+        warehouseFilter = warehouse;
+        await Reload();
+    }
+
+    private async Task ToggleStatus(string status)
+    {
+        if (!statusFilter.Remove(status))
+        {
+            statusFilter.Add(status);
+        }
+        await Reload();
+    }
+
+    private async Task ClearStatus()
+    {
+        statusFilter.Clear();
+        await Reload();
+    }
+
+    // Tæller hvor mange gange vi har hentet. Starter et nyt hent, mens et
+    // gammelt er undervejs (fx et filterklik og et push samtidig), må det
+    // gamle svar ikke overskrive det nye.
+    private int reloads;
 
     private async Task Reload()
     {
-        orders = await Api.GetOrdersAsync();
+        var mine = ++reloads;
+        var list = await Api.GetOrdersAsync(statusFilter, warehouseFilter);
+        var numbers = await Api.GetDashboardAsync();
+        if (mine != reloads)
+        {
+            return;
+        }
+        orders = list;
+        dashboard = numbers;
         if (selected is not null)
         {
             selected = orders.FirstOrDefault(o => o.Id == selected.Id);
-            allowed = selected is null ? [] : await Api.GetAllowedAsync(selected.Id);
+            await LoadDetail();
         }
+    }
+
+    private async Task LoadDetail()
+    {
+        if (selected is null)
+        {
+            return;
+        }
+        var detail = await Api.GetOrderAsync(selected.Id);
+        selected = detail.Order;
+        timeline = detail.Timeline;
+        allowed = (await Api.GetAllowedAsync(selected.Id)).Allowed.ToList();
     }
 
     private async Task Select(OrderDto order)
     {
         selected = order;
         message = null;
-        allowed = await Api.GetAllowedAsync(order.Id);
+        driverId = "";
+        timeline = null;
+        await LoadDetail();
     }
 
     private void Close()
@@ -286,83 +400,48 @@ else
         try
         {
             // Versionen er den, knapperne blev tegnet på. Er ordren ændret
-            // siden, afviser Java skrivningen.
+            // siden, afviser Java skrivningen med 409.
             var updated = await Api.TransitionAsync(selected.Id, toStatus, selected.Version);
-            messageTitle = "Status ændret";
-            message = $"{updated.Customer}: {Label(selected.Status)} til {Label(updated.Status)}. Ny version {updated.Version}.";
-            messageDetail = null;
-            messageIsError = false;
+            message = NoticeMessage.Ok("Status ændret",
+                $"{updated.Customer}: {Format.Status(selected.Status)} til {Format.Status(updated.Status)}. Ny version {updated.Version}.");
         }
         catch (ApiException e)
         {
-            (messageTitle, message) = e.StatusCode switch
-            {
-                409 => ("Ordren er ændret af en anden",
-                        "Ordren er blevet ændret, siden du åbnede den. Din ændring er ikke gemt. Listen er hentet igen, så du ser den nyeste version."),
-                422 => ("Overgangen er ikke tilladt",
-                        $"Statusmaskinen tillader ikke {Label(toStatus)} fra {Label(selected.Status)}. Intet er gemt."),
-                _ => ("Ændringen blev afvist", "Serveren afviste ændringen. Intet er gemt."),
-            };
-            messageDetail = $"Svar fra serveren ({e.StatusCode}): {e.Message}";
-            messageIsError = true;
+            message = NoticeMessage.From(e);
         }
         await Reload();
     }
 
-    private RenderFragment NoticeView => __builder =>
+    private async Task Assign(string id)
     {
-        if (message is not null)
+        if (selected is null || id == "")
         {
-            <div class="notice @(messageIsError ? "notice-error" : "notice-ok")" role="status">
-                <span class="notice-icon" aria-hidden="true">@(messageIsError ? "!" : "✓")</span>
-                <div class="notice-content">
-                    <div class="notice-title">@messageTitle</div>
-                    <div class="notice-body">@message</div>
-                    @if (messageDetail is not null)
-                    {
-                        <code class="notice-detail">@messageDetail</code>
-                    }
-                </div>
-                <button class="notice-close" @onclick="() => message = null" aria-label="Luk besked">×</button>
-            </div>
+            return;
         }
-    };
-
-    private List<OrderDto> Visible =>
-        orders is null ? [] : orders.Where(o => warehouse is null || o.WarehouseId == warehouse).ToList();
-
-    private List<string> Warehouses =>
-        orders is null ? [] : orders.Select(o => o.WarehouseId).Distinct().Order().ToList();
-
-    private static string Today
-    {
-        get
+        try
         {
-            var d = DateTime.Now;
-            return $"{Days[(int)d.DayOfWeek]} {d.Day}. {Months[d.Month - 1]}";
+            var updated = await Api.AssignAsync(selected.Id, id, selected.Version);
+            message = NoticeMessage.Ok("Chauffør tildelt", $"{updated.Customer} køres af {updated.DriverName}.");
         }
+        catch (ApiException e)
+        {
+            message = NoticeMessage.From(e);
+        }
+        driverId = "";
+        await Reload();
     }
 
-    private string StepClass(string step)
+    private async Task OrderCreated(OrderDto order)
     {
-        var current = Array.IndexOf(Flow, selected?.Status);
-        var index = Array.IndexOf(Flow, step);
-        if (current < 0) return "";
-        return index < current ? "done" : index == current ? "current" : "";
+        creating = false;
+        message = NoticeMessage.Ok("Ordre oprettet", $"{order.Customer}: {Format.Products(order)}. Lageret er talt ned.");
+        await Reload();
     }
 
-    private static string Warehouse(string id)
+    private async Task AfterDeactivation(NoticeMessage result)
     {
-        var name = id.StartsWith("lager-") ? id[6..] : id;
-        return name.Length == 0 ? id : char.ToUpperInvariant(name[0]) + name[1..];
+        message = result;
+        drivers = await Api.GetDriversAsync();
+        await Reload();
     }
-
-    private static string Label(string status) =>
-        Labels.TryGetValue(status, out var label) ? label : status;
-
-    private static string FormatWindow(OrderDto order) =>
-        DateTimeOffset.TryParse(order.DeliveryWindowStart, out var start)
-        && DateTimeOffset.TryParse(order.DeliveryWindowEnd, out var end)
-            ? $"{start.ToLocalTime():dd/MM HH:mm}-{end.ToLocalTime():HH:mm}"
-            : "";
 }

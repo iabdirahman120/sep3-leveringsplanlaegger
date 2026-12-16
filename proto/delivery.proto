@@ -13,13 +13,21 @@ option csharp_namespace = "Delivery.V1";
 //
 // 1. Ingen RPC tager et actor-id. C# sender session-id i gRPC-metadata under
 //    noeglen "x-session-id", og Java slaar selv op hvem der handler. Java
-//    stoler dermed ikke paa C#'s paastand om identitet, kun paa transporten.
-//    Uden det kunne enhver med adgang til gRPC-porten paastaa at vaere admin.
+//    stoler dermed ikke paa C#'s paastand om identitet, kun paa sessionen.
+//    Uden det kunne enhver med adgang til gRPC-porten paastaa at vaere disponent.
 //
 // 2. Enhver skrivning paa en ordre baerer expected_version. Klienten tegnede
 //    knapper paa et oejebliksbillede, og versionen foelger med hele vejen
 //    tilbage. Er ordren aendret undervejs, svarer Java ABORTED, og brugeren
 //    bliver bedt om at genindlaese.
+//
+// Fejlkoder fra Java, som C# oversaetter til HTTP:
+//   UNAUTHENTICATED     401  ingen eller ugyldig session
+//   PERMISSION_DENIED   403  forkert rolle, eller ordren tilhoerer en anden chauffoer
+//   NOT_FOUND           404
+//   INVALID_ARGUMENT    400  fx manglende modtagernavn
+//   FAILED_PRECONDITION 422  regel brudt: ulovlig overgang, lager, forkert lager
+//   ABORTED             409  foraeldet version
 
 // ---------------------------------------------------------------- statuser
 
@@ -40,8 +48,8 @@ enum OrderStatus {
 
 enum Role {
   ROLE_UNSPECIFIED = 0;
-  ROLE_DISPATCHER = 1;
-  ROLE_DRIVER = 2;
+  ROLE_DISPONENT = 1;
+  ROLE_CHAUFFOER = 2;
 }
 
 // ------------------------------------------------------------------ typer
@@ -51,7 +59,7 @@ message User {
   string username = 2;
   string display_name = 3;
   Role role = 4;
-  // Chauffoerer hoerer til ét lager. Disponenter ser alle.
+  // Chauffoerer hoerer til ét lager. Disponenter har intet lager og ser alle.
   string warehouse_id = 5;
   bool is_active = 6;
 }
@@ -66,14 +74,19 @@ message Order {
   string id = 1;
   OrderStatus status = 2;
   string warehouse_id = 3;
-  string customer_id = 4;
-  string assigned_driver_id = 5;
-  repeated OrderItem items = 6;
-  string delivery_window_start = 7;  // RFC 3339
-  string delivery_window_end = 8;    // RFC 3339
-  string created_at = 9;
+  string customer_name = 4;
+  string address = 5;
+  // Tom naar ordren ikke er tildelt.
+  string assigned_driver_id = 6;
+  string assigned_driver_name = 7;
+  repeated OrderItem items = 8;
+  string delivery_window_start = 9;  // ISO 8601 med offset
+  string delivery_window_end = 10;   // ISO 8601 med offset
+  string created_at = 11;
+  // Leveringsbevis. Udfyldt naar status er DELIVERED.
+  string received_by = 12;
   // Optimistisk laasning. Ekkoes af klienten ved enhver skrivning.
-  int64 version = 10;
+  int64 version = 13;
 }
 
 // Append-only. Entiteten i Java har ingen settere og ingen update-sti.
@@ -82,26 +95,28 @@ message OrderEvent {
   string order_id = 2;
   string actor_id = 3;
   string actor_display_name = 4;
+  // UNSPECIFIED naar haendelsen er oprettelsen af ordren.
   OrderStatus from_status = 5;
   OrderStatus to_status = 6;
   string note = 7;
   string occurred_at = 8;
 }
 
-message DeliveryProof {
-  string order_id = 1;
-  string received_by = 2;
-  string recorded_at = 3;
+message StockLine {
+  string warehouse_id = 1;
+  string product_id = 2;
+  string product_name = 3;
+  int32 quantity = 4;
 }
 
 // ------------------------------------------------------------------- auth
 
 service AuthService {
-  // Eneste RPC der tager legitimation i selve beskeden. Der er endnu ingen
-  // session at sende i metadata. Rate limit paa login ligger i C#.
+  // Eneste RPC der ikke kraever en session. Legitimationen staar i beskeden.
   rpc Login(LoginRequest) returns (LoginResponse);
+  // Sletter sessionen i x-session-id.
   rpc Logout(LogoutRequest) returns (LogoutResponse);
-  // C# kalder denne paa hvert request for at oversaette cookie til bruger.
+  // Hvem er jeg? Bruges af klienten til at vaelge disponent- eller chauffoervisning.
   rpc GetCurrentUser(GetCurrentUserRequest) returns (GetCurrentUserResponse);
 }
 
@@ -112,8 +127,7 @@ message LoginRequest {
 
 message LoginResponse {
   // Sessioner er en tabel, ikke et JWT. En deaktiveret chauffoer skal vaere
-  // logget ud ved naeste request, og det kan et signeret token uden opslag
-  // ikke levere.
+  // afvist ved naeste kald, og det kan et signeret token uden opslag ikke levere.
   string session_id = 1;
   User user = 2;
   string expires_at = 3;
@@ -130,24 +144,30 @@ message GetCurrentUserResponse {
 // ------------------------------------------------------------------ ordrer
 
 service OrderService {
+  // Kun disponent. Lageret tjekkes og nedskrives i samme transaktion.
   rpc CreateOrder(CreateOrderRequest) returns (Order);
+  // Chauffoeren faar kun sine egne ordrer, ellers PERMISSION_DENIED.
   rpc GetOrder(GetOrderRequest) returns (GetOrderResponse);
-  // Java filtrerer selv. En chauffoer faar kun egne ordrer, uanset hvad
-  // C# beder om.
+  // Java filtrerer selv: en chauffoer faar kun egne ordrer.
   rpc ListOrders(ListOrdersRequest) returns (ListOrdersResponse);
-  // Driver knapperne i brugerfladen. Serveren gentjekker altid i
-  // TransitionOrder, saa svaret her er en hjaelp, ikke en garanti.
+  // Driver knapperne i brugerfladen. Svaret afhaenger af rolle og status.
+  // Serveren gentjekker altid i TransitionOrder, saa svaret er en hjaelp, ikke en garanti.
   rpc GetAllowedTransitions(GetAllowedTransitionsRequest) returns (GetAllowedTransitionsResponse);
   rpc TransitionOrder(TransitionOrderRequest) returns (Order);
+  // Kun disponent, kun aktive chauffoerer fra ordrens eget lager.
   rpc AssignDriver(AssignDriverRequest) returns (Order);
+  // Kun disponent. Bruges af formularen til ny ordre.
+  rpc ListStock(ListStockRequest) returns (ListStockResponse);
 }
 
 message CreateOrderRequest {
   string warehouse_id = 1;
-  string customer_id = 2;
-  repeated OrderItem items = 3;
-  string delivery_window_start = 4;
-  string delivery_window_end = 5;
+  string customer_name = 2;
+  string address = 3;
+  // Kun product_id og quantity laeses. Navnet slaas op i lageret.
+  repeated OrderItem items = 4;
+  string delivery_window_start = 5;
+  string delivery_window_end = 6;
 }
 
 message GetOrderRequest {
@@ -156,21 +176,19 @@ message GetOrderRequest {
 
 message GetOrderResponse {
   Order order = 1;
+  // Tidslinjen: alle haendelser paa ordren, aeldste foerst.
   repeated OrderEvent timeline = 2;
-  DeliveryProof proof = 3;
 }
 
 message ListOrdersRequest {
-  // Tomme felter betyder ingen filtrering. Adgangskontrol sker uanset.
+  // F13. Tomme felter betyder ingen filtrering. Adgangskontrol sker uanset:
+  // en chauffoer faar kun egne ordrer, ogsaa med filtre.
   repeated OrderStatus statuses = 1;
   string warehouse_id = 2;
-  int32 page_size = 3;
-  string page_token = 4;
 }
 
 message ListOrdersResponse {
   repeated Order orders = 1;
-  string next_page_token = 2;
 }
 
 message GetAllowedTransitionsRequest {
@@ -179,19 +197,18 @@ message GetAllowedTransitionsRequest {
 
 message GetAllowedTransitionsResponse {
   repeated OrderStatus allowed = 1;
-  // Sandt naar overgangen til DELIVERED kraever modtagers navn.
+  // Sandt naar en af overgangene er DELIVERED, som kraever modtagerens navn.
   bool requires_delivery_proof = 2;
 }
 
 message TransitionOrderRequest {
   string order_id = 1;
   OrderStatus to_status = 2;
-  // Skal vaere versionen klienten tegnede knapperne paa. Er den forael-
-  // det, svarer Java ABORTED og skrivningen sker ikke.
+  // Skal vaere versionen klienten tegnede knapperne paa. Er den foraeldet,
+  // svarer Java ABORTED og skrivningen sker ikke.
   int64 expected_version = 3;
   // Kraevet naar to_status er DELIVERED.
   string received_by = 4;
-  string note = 5;
 }
 
 message AssignDriverRequest {
@@ -200,20 +217,26 @@ message AssignDriverRequest {
   int64 expected_version = 3;
 }
 
+message ListStockRequest {
+  // Tom betyder alle lagre.
+  string warehouse_id = 1;
+}
+
+message ListStockResponse {
+  repeated StockLine lines = 1;
+}
+
 // ------------------------------------------------------------------ brugere
 
 service UserService {
+  // Kun disponent. Bruges til tildeling, deaktivering og dashboardets belastning.
   rpc ListDrivers(ListDriversRequest) returns (ListDriversResponse);
-  // Én transaktion i Java: saet is_active falsk, slet sessioner, og frigiv
-  // ordrer der stod som assigned til chauffoeren.
+  // Én transaktion i Java: saet active falsk, slet sessioner, og frigiv
+  // ordrer der stod som ASSIGNED til chauffoeren.
   rpc DeactivateDriver(DeactivateDriverRequest) returns (DeactivateDriverResponse);
 }
 
-message ListDriversRequest {
-  // Tildeling kraever at chauffoeren hoerer til ordrens lager.
-  string warehouse_id = 1;
-  bool only_active = 2;
-}
+message ListDriversRequest {}
 
 message ListDriversResponse {
   repeated User drivers = 1;
@@ -226,37 +249,4 @@ message DeactivateDriverRequest {
 message DeactivateDriverResponse {
   int32 sessions_deleted = 1;
   repeated string released_order_ids = 2;
-}
-
-// --------------------------------------------------------------- dashboard
-
-service DashboardService {
-  rpc GetCounters(GetCountersRequest) returns (GetCountersResponse);
-
-  // Straekmaal, ikke MVP. Erstatter RabbitMQ: order_events flyder live til
-  // aabne dashboards uden broker. Java udsender et internt ApplicationEvent
-  // pr. skrevet order_event, som denne stream laeser fra.
-  rpc SubscribeOrderEvents(SubscribeOrderEventsRequest) returns (stream OrderEvent);
-}
-
-message GetCountersRequest {
-  string warehouse_id = 1;
-}
-
-message DriverLoad {
-  string driver_id = 1;
-  string display_name = 2;
-  int32 active_orders = 3;
-}
-
-message GetCountersResponse {
-  int32 unassigned = 1;
-  int32 overdue = 2;
-  int32 in_transit = 3;
-  int32 delivered_today = 4;
-  repeated DriverLoad load_per_driver = 5;
-}
-
-message SubscribeOrderEventsRequest {
-  string warehouse_id = 1;
 }

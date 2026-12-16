@@ -1,7 +1,7 @@
 using Grpc.Core;
 using Microsoft.AspNetCore.Diagnostics;
 
-namespace Delivery.Bff.Orders;
+namespace Delivery.Bff;
 
 // Oversætter gRPC-statuskoder fra Java til HTTP-statuskoder til browseren.
 // Beskeden fra Java sendes med, så klienten kan vise hvorfor.
@@ -16,6 +16,8 @@ public class GrpcErrorHandler : IExceptionHandler
 
         var statusCode = rpc.StatusCode switch
         {
+            StatusCode.Unauthenticated => StatusCodes.Status401Unauthorized,
+            StatusCode.PermissionDenied => StatusCodes.Status403Forbidden,
             StatusCode.NotFound => StatusCodes.Status404NotFound,
             StatusCode.InvalidArgument => StatusCodes.Status400BadRequest,
             StatusCode.FailedPrecondition => StatusCodes.Status422UnprocessableEntity,

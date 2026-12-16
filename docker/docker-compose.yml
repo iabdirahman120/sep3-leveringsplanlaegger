@@ -1,21 +1,25 @@
-# Udviklingsopsaetning. Databasen koerer i Docker fra dag ét, saa alle i
-# gruppen skriver mod samme skema og samme version af PostgreSQL.
+# Hele systemet med én kommando (krav I8):
 #
-# Javas gRPC-port publiceres med vilje ikke ud af netvaerket naar de tre
-# processer selv flytter ind i compose. Kun C#-app-serveren skal kunne naa
-# den. Indtil da er 9090 aaben, saa domaeneserveren kan koeres fra IDE'en.
+#   docker compose -f docker/docker-compose.yml up --build
+#
+# Åbn derefter http://localhost:5049. Demo-brugerne står i README.md.
+#
+# Kun til udvikling, hvor domæneserveren køres fra IDE'en:
+#
+#   docker compose -f docker/docker-compose.yml up -d db
 
 services:
   db:
     image: postgres:16-alpine
-    container_name: sep3-db
     environment:
       POSTGRES_DB: delivery
       POSTGRES_USER: delivery
-      # Kun til udvikling. Produktionsvaerdier hoerer ikke i git.
+      # Kun til udvikling. Produktionsværdier hører ikke i git.
       POSTGRES_PASSWORD: delivery
     ports:
-      - "5432:5432"
+      # Åben, så domæneserveren kan køres fra IDE'en. DB_PORT kan sættes,
+      # hvis 5432 allerede er optaget af en lokal PostgreSQL.
+      - "${DB_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -23,6 +27,29 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  domain:
+    build:
+      context: ..
+      dockerfile: domain/Dockerfile
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/delivery
+    depends_on:
+      db:
+        condition: service_healthy
+    # Ingen ports: gRPC-porten 9090 kan kun nås inde i compose-netværket,
+    # dvs. kun af app-serveren (krav I6).
+
+  app:
+    build:
+      context: ..
+      dockerfile: bff/Dockerfile
+    environment:
+      DomainServer__Address: http://domain:9090
+    ports:
+      - "5049:8080"
+    depends_on:
+      - domain
 
 volumes:
   pgdata:

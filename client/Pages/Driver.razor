@@ -1,0 +1,157 @@
+@page "/chauffoer"
+@inject Api Api
+@inject UserSession Session
+@inject NavigationManager Nav
+
+<PageTitle>Mine leveringer</PageTitle>
+
+@* F5 til F7 og I7: chaufførens visning til telefonen. Store knapper, højst to tryk pr. statusskift.
+   Listen kommer fra Java, som kun returnerer chaufførens egne ordrer. *@
+
+<header class="page-head">
+    <div>
+        <p class="date">@Format.Today</p>
+        <h1>Mine leveringer</h1>
+        @if (orders is not null)
+        {
+            <p class="sub">@Active.Count aktive · @(Session.Current is { } u ? Format.Warehouse(u.WarehouseId) : "")</p>
+        }
+    </div>
+</header>
+
+<Notice Message="message" OnClose="() => message = null" />
+
+@if (orders is null)
+{
+    <div class="skeleton"></div>
+}
+else if (Active.Count == 0)
+{
+    <div class="empty"><strong>Ingen aktive leveringer</strong><span>Disponenten har ikke tildelt dig noget lige nu.</span></div>
+}
+else
+{
+    <ul class="trips">
+        @foreach (var order in Active)
+        {
+            var allowed = Allowed(order);
+            <li class="trip">
+                <div class="trip-top">
+                    <span class="status status-@order.Status.ToLowerInvariant()">@Format.Status(order.Status)</span>
+                    <span class="chip">@Format.Window(order)</span>
+                </div>
+                <h2>@order.Customer</h2>
+                <p class="address">@order.Address</p>
+                <p class="product">@Format.Products(order)</p>
+
+                @if (confirmFor == order.Id)
+                {
+                    @* Tryk 2: modtagerens navn er krævet (F7). Java afviser uden. *@
+                    <div class="proof">
+                        <label>Modtagerens navn <input @bind="receivedBy" @bind:event="oninput" autocomplete="off" /></label>
+                        <button class="big go" disabled="@string.IsNullOrWhiteSpace(receivedBy)"
+                                @onclick='() => Move(order, "DELIVERED")'>Bekræft levering</button>
+                        <button class="ghost" @onclick="() => confirmFor = null">Fortryd</button>
+                    </div>
+                }
+                else
+                {
+                    <div class="trip-actions">
+                        @foreach (var status in allowed.Where(s => s != "FAILED"))
+                        {
+                            <button class="big go" @onclick="() => Tap(order, status)">@ActionText(status)</button>
+                        }
+                        @if (allowed.Contains("FAILED"))
+                        {
+                            <button class="big warn" @onclick='() => Move(order, "FAILED")'>Mislykket</button>
+                        }
+                    </div>
+                }
+            </li>
+        }
+    </ul>
+}
+
+@if (Done.Count > 0)
+{
+    <details class="done">
+        <summary>Afsluttede (@Done.Count)</summary>
+        <ul>
+            @foreach (var order in Done)
+            {
+                <li><strong>@order.Customer</strong> · @Format.Status(order.Status)@(order.ReceivedBy is null ? "" : $", modtaget af {order.ReceivedBy}")</li>
+            }
+        </ul>
+    </details>
+}
+
+@code {
+    private List<OrderDto>? orders;
+    private Dictionary<string, List<string>> allowedById = [];
+    private string? confirmFor;
+    private string receivedBy = "";
+    private NoticeMessage? message;
+
+    private List<OrderDto> Active => orders?.Where(o => o.Status is "ASSIGNED" or "PICKED_UP" or "IN_TRANSIT").ToList() ?? [];
+    private List<OrderDto> Done => orders?.Where(o => o.Status is "DELIVERED" or "FAILED" or "CANCELLED").ToList() ?? [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        var me = await Session.LoadAsync();
+        if (me is null) { Nav.NavigateTo("login"); return; }
+        if (me.Role != "CHAUFFOER") { Nav.NavigateTo(""); return; }
+        await Reload();
+    }
+
+    private async Task Reload()
+    {
+        try
+        {
+            orders = await Api.GetOrdersAsync();
+            // Knapperne kommer fra Java, pr. ordre. Ingen overgangstabel i klienten.
+            var answers = await Task.WhenAll(Active.Select(o => Api.GetAllowedAsync(o.Id)));
+            allowedById = answers.ToDictionary(a => a.OrderId, a => a.Allowed.ToList());
+        }
+        catch (ApiException e)
+        {
+            message = NoticeMessage.From(e);
+        }
+    }
+
+    private List<string> Allowed(OrderDto order) => allowedById.GetValueOrDefault(order.Id) ?? [];
+
+    // Tryk 1. Leveret åbner feltet til modtagerens navn, alt andet sendes med det samme.
+    private async Task Tap(OrderDto order, string status)
+    {
+        if (status == "DELIVERED")
+        {
+            confirmFor = order.Id;
+            receivedBy = "";
+            return;
+        }
+        await Move(order, status);
+    }
+
+    private async Task Move(OrderDto order, string status)
+    {
+        try
+        {
+            await Api.TransitionAsync(order.Id, status, order.Version, status == "DELIVERED" ? receivedBy : null);
+            message = NoticeMessage.Ok($"{order.Customer}: {Format.Status(status)}", "Disponenten kan se ændringen nu.");
+            confirmFor = null;
+        }
+        catch (ApiException e)
+        {
+            message = NoticeMessage.From(e);
+        }
+        await Reload();
+    }
+
+    private static string ActionText(string status) => status switch
+    {
+        "PICKED_UP" => "Hentet på lageret",
+        "IN_TRANSIT" => "Kører ud",
+        "DELIVERED" => "Leveret",
+        _ => Format.Status(status),
+    };
+}

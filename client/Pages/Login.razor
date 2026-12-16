@@ -1,0 +1,53 @@
+@page "/login"
+@inject Api Api
+@inject UserSession Session
+@inject NavigationManager Nav
+
+<PageTitle>Log ind · Leveringsplanlægger</PageTitle>
+
+<div class="login">
+    <h1>Log ind</h1>
+    <p class="sub">Disponenter ser tavlen. Chauffører ser deres egne leveringer.</p>
+
+    @if (!string.IsNullOrEmpty(Besked))
+    {
+        <Notice Message="@(new NoticeMessage("Du er logget ud", Besked, null, true))" />
+    }
+    <Notice Message="message" OnClose="() => message = null" />
+
+    <form class="form" @onsubmit="Submit">
+        <label>Brugernavn <input @bind="username" autocomplete="username" autocapitalize="none" /></label>
+        <label>Adgangskode <input type="password" @bind="password" autocomplete="current-password" /></label>
+        <button class="primary" type="submit" disabled="@busy">Log ind</button>
+    </form>
+    <p class="hint">Demo-brugerne står i README.md.</p>
+</div>
+
+@code {
+    // Sat, når Api sender brugeren hertil efter en 401, fx efter deaktivering.
+    [SupplyParameterFromQuery] public string? Besked { get; set; }
+
+    private string username = "";
+    private string password = "";
+    private NoticeMessage? message;
+    private bool busy;
+
+    protected override void OnInitialized() => Session.Set(null);
+
+    private async Task Submit()
+    {
+        busy = true;
+        message = null;
+        try
+        {
+            var user = await Api.LoginAsync(username.Trim(), password);
+            Session.Set(user);
+            Nav.NavigateTo(user.Role == "CHAUFFOER" ? "chauffoer" : "");
+        }
+        catch (ApiException e)
+        {
+            message = NoticeMessage.From(e);
+        }
+        busy = false;
+    }
+}
