@@ -7,9 +7,9 @@ Board: https://github.com/users/iabdirahman120/projects/1 (milestone Sprint 6)
 
 | Issue | Status | Bemærkning |
 |---|---|---|
-| #1 Læringssti bæredygtighed | Se boardet | Gennemføres på itslearning |
-| #2 Sustainability Review | Skrevet | Ligger som bilag D i rapporten og i `docs/rapport` |
-| #3 Læringssti holistisk tilgang | Se boardet | Gennemføres på itslearning |
+| #1 Læringssti bæredygtighed | Færdig | Gennemført på itslearning |
+| #2 Sustainability Review | Færdig | Afleveret på itslearning, ligger også som bilag D i rapporten og i `docs/rapport` |
+| #3 Læringssti holistisk tilgang | Færdig | Gennemført på itslearning |
 | #4-#10 Rapportens afsnit | Færdig | Skrevet 7/12 (f9c39cb), sproget gennemskrevet og abstract på engelsk 16/12 |
 | #11 Video og demo.txt | Færdig | Video på 2:59 optaget 16/12, link i `demo.txt` (PR #17) |
 | #12 README mod systemet | Færdig | |
